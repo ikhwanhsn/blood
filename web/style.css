@@ -61,7 +61,7 @@ section:has(> .wide) { padding-top: calc(100svh - 2rem); }
   gap: 0.5rem 2.5rem;
   align-items: end;
 }
-.end { position: absolute; inset: auto 0 2rem; translate: none; align-items: start; }
+.end { position: absolute; inset: auto 0 2rem; translate: none; align-items: start; width: min(80rem, 94vw); grid-template-columns: 1.1fr 1.1fr 1fr; }
 
 h1, h2 { font-weight: 850; font-stretch: 118%; line-height: 1.02; text-wrap: balance; letter-spacing: -0.02em; }
 h1 { font-size: clamp(1.75rem, 3.3vw, 2.9rem); }
@@ -121,6 +121,8 @@ pre {
   tab-size: 4;
 }
 .install { max-height: none; margin: 0 0 0.9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.end p { font-size: 0.9375rem; line-height: 1.42; }
+.end .fine { font-size: 0.8125rem; }
 .links { display: flex; gap: 1.2rem; font-weight: 800; }
 a { color: var(--red); text-underline-offset: 0.2em; }
 
