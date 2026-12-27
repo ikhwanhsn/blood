@@ -1,0 +1,169 @@
+/// One market's order book. Each side is a sorted run of keys with its best price last, so the
+/// busy end of the book moves the fewest levels. JavaScript allocates a `Book` and lends it here.
+namespace terminal
+
+pub const LEVELS: u64 = 4096
+pub const ROWS: u64 = 64
+/// Asks are stored as `FLIP - tick`, so the best ask is the largest key too.
+pub const FLIP: u32 = 0x3fff_ffff
+
+@repr(C)
+pub struct Side {
+    keys: [u32; 4096]
+    sizes: [f64; 4096]
+    len: u32
+}
+
+/// The rows nearest the spread, best first, with running totals.
+@repr(C)
+pub struct Ladder {
+    bid_ticks: [u32; 64]
+    ask_ticks: [u32; 64]
+    bid_sizes: [f64; 64]
+    ask_sizes: [f64; 64]
+    bid_totals: [f64; 64]
+    ask_totals: [f64; 64]
+    bid_rows: u32
+    ask_rows: u32
+}
+
+@repr(C)
+pub struct Book {
+    best_bid: u32
+    best_ask: u32
+    ladder: Ladder
+    bids: Side
+    asks: Side
+}
+
+/// Where `key` is, or where it belongs: the first place whose key is not below it.
+@inline(always)
+@overflow(wrap)
+priv fn seek(keys: [u32; 4096], len: u64, key: u32) -> u64 {
+    let hi = len
+    let near: u64 = if len > 8 { len - 8 } else { 0 }
+    while hi > near {
+        if keys[hi - 1] < key { return hi }
+        hi -= 1
+    }
+    let lo: u64 = 0
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        if keys[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Move levels `at + 1..len` down one place, four at a time.
+@inline
+@overflow(wrap)
+priv fn close_gap(mut keys: [u32; 4096], mut sizes: [f64; 4096], at: u64, len: u64) {
+    let i = at
+    while i + 4 < len {
+        std.simd.u32x4.store_slice(std.simd.u32x4.load_slice(keys, i + 1), mut keys, i)
+        let a = std.simd.f64x2.load_slice(sizes, i + 1)
+        let b = std.simd.f64x2.load_slice(sizes, i + 3)
+        std.simd.f64x2.store_slice(a, mut sizes, i)
+        std.simd.f64x2.store_slice(b, mut sizes, i + 2)
+        i += 4
+    }
+    while i + 1 < len {
+        keys[i] = keys[i + 1]
+        sizes[i] = sizes[i + 1]
+        i += 1
+    }
+}
+
+/// Move levels `at..len` up one place, four at a time from the top.
+@inline
+@overflow(wrap)
+priv fn open_gap(mut keys: [u32; 4096], mut sizes: [f64; 4096], at: u64, len: u64) {
+    let i = len
+    while i >= at + 4 {
+        i -= 4
+        std.simd.u32x4.store_slice(std.simd.u32x4.load_slice(keys, i), mut keys, i + 1)
+        let a = std.simd.f64x2.load_slice(sizes, i)
+        let b = std.simd.f64x2.load_slice(sizes, i + 2)
+        std.simd.f64x2.store_slice(b, mut sizes, i + 3)
+        std.simd.f64x2.store_slice(a, mut sizes, i + 1)
+    }
+    while i > at {
+        keys[i] = keys[i - 1]
+        sizes[i] = sizes[i - 1]
+        i -= 1
+    }
+}
+
+/// Set the size at `key`; a size that is not above zero removes the level. A full side drops
+/// its worst level to make room.
+@inline(always)
+@overflow(wrap)
+pub fn Side.set(mut s: Side, key: u32, size: f64) {
+    let len = s.len.to_u64()
+    let at = seek(s.keys, len, key)
+    if at < len && s.keys[at] == key {
+        if size > 0.0 {
+            s.sizes[at] = size
+            return
+        }
+        close_gap(mut s.keys, mut s.sizes, at, len)
+        s.len = (len - 1).to_u32()
+        return
+    }
+    if !(size > 0.0) { return }
+    if len == LEVELS {
+        if at == 0 { return }
+        close_gap(mut s.keys, mut s.sizes, 0, at)
+        s.keys[at - 1] = key
+        s.sizes[at - 1] = size
+        return
+    }
+    open_gap(mut s.keys, mut s.sizes, at, len)
+    s.keys[at] = key
+    s.sizes[at] = size
+    s.len = (len + 1).to_u32()
+}
+
+/// Apply level changes in order. A code is the price in ticks times two, plus one for an ask.
+@overflow(wrap)
+pub fn Book.apply(mut b: Book, codes: [u32], sizes: [f64]) {
+    for i in 0..std.num.min(codes.len(), sizes.len()) {
+        let code = codes[i]
+        let tick = code >> 1
+        if code & 1 == 0 { b.bids.set(tick, sizes[i]) } else { b.asks.set(FLIP - tick, sizes[i]) }
+    }
+    let nb = b.bids.len.to_u64()
+    let na = b.asks.len.to_u64()
+    b.best_bid = if nb > 0 { b.bids.keys[nb - 1] } else { 0 }
+    b.best_ask = if na > 0 { FLIP - b.asks.keys[na - 1] } else { 0 }
+}
+
+/// Copy the best `rows` levels of both sides into the ladder.
+@overflow(wrap)
+pub fn Book.depth(mut b: Book, rows: u32) {
+    let want = std.num.min(rows.to_u64(), ROWS)
+    let nb = b.bids.len.to_u64()
+    let bids = std.num.min(want, nb)
+    let total: f64 = 0.0
+    for r in 0..bids {
+        let at = nb - 1 - r
+        let size = b.bids.sizes[at]
+        total += size
+        b.ladder.bid_ticks[r] = b.bids.keys[at]
+        b.ladder.bid_sizes[r] = size
+        b.ladder.bid_totals[r] = total
+    }
+    let na = b.asks.len.to_u64()
+    let asks = std.num.min(want, na)
+    total = 0.0
+    for r in 0..asks {
+        let at = na - 1 - r
+        let size = b.asks.sizes[at]
+        total += size
+        b.ladder.ask_ticks[r] = FLIP - b.asks.keys[at]
+        b.ladder.ask_sizes[r] = size
+        b.ladder.ask_totals[r] = total
+    }
+    b.ladder.bid_rows = bids.to_u32()
+    b.ladder.ask_rows = asks.to_u32()
+}

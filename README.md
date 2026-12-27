@@ -5,6 +5,8 @@ body of 24,576 drops (14,336 on phones) spells the title, changes owner, races, 
 kinds of gravity, shatters, turns into code, weighs itself, and finally spells whatever you type.
 No drop is ever added or lost.
 
+[`terminal/`](terminal) holds a second project: a trading engine in Blood raced against JavaScript.
+
 ## Run it
 
 The compiled module is in the repository, so any static server will do:

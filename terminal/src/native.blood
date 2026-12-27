@@ -1,0 +1,139 @@
+/// The same engine without a browser: `blood build terminal.main`, then run it on the file that
+/// `node bench/race.mjs` writes. Prints one line per workload: name, checksum, nanoseconds per unit
+/// for each round.
+namespace terminal
+
+priv struct Tape {
+    ends: Vec<u32>
+    codes: Vec<u32>
+    sizes: Vec<f64>
+    high: Vec<f64>
+    low: Vec<f64>
+    close: Vec<f64>
+    volume: Vec<f64>
+}
+
+priv fn words(mut r: std.bytes.Reader, n: u64) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(n)
+    for _ in 0..n { out.push(r.u32_le() ?? 0) }
+    out
+}
+
+priv fn floats(mut r: std.bytes.Reader, n: u64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(n)
+    for _ in 0..n { out.push(std.f64.from_bits(r.u64_le() ?? 0)) }
+    out
+}
+
+priv fn read_tape(data: [u8]) -> Tape {
+    let r = std.bytes.Reader.new(data)
+    let messages = (r.u32_le() ?? 0).to_u64()
+    let updates = (r.u32_le() ?? 0).to_u64()
+    let candles = (r.u32_le() ?? 0).to_u64()
+    let ends = words(mut r, messages + 1)
+    let codes = words(mut r, updates)
+    let sizes = floats(mut r, updates)
+    let high = floats(mut r, candles)
+    let low = floats(mut r, candles)
+    let close = floats(mut r, candles)
+    let volume = floats(mut r, candles)
+    Tape { ends, codes, sizes, high, low, close, volume }
+}
+
+priv fn empty_side() -> Side { Side { keys: [0; 4096], sizes: [0.0; 4096], len: 0 } }
+
+priv fn empty_book() -> Book {
+    let ladder = Ladder {
+        bid_ticks: [0; 64], ask_ticks: [0; 64], bid_sizes: [0.0; 64], ask_sizes: [0.0; 64],
+        bid_totals: [0.0; 64], ask_totals: [0.0; 64], bid_rows: 0, ask_rows: 0,
+    }
+    Book { best_bid: 0, best_ask: 0, ladder, bids: empty_side(), asks: empty_side() }
+}
+
+/// Warm up, then time 21 rounds of at least 60 ms each.
+priv fn report(name: str, ops: u64, run: () -> f64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let line = "$name"
+    for round in 0..24u64 {
+        let start = std.perf.now_ns()
+        let runs: u64 = 0
+        let sum: f64 = 0.0
+        while std.perf.now_ns() - start < 60_000_000 {
+            sum = run()
+            runs += 1
+        }
+        let ns = (std.perf.now_ns() - start).to_f64() / (runs * ops).to_f64()
+        if round == 2 { line.push(" $sum") }
+        if round >= 3 { line.push(" $ns") }
+    }
+    line.push("\n")
+    std.sys.Stdio.write_out(line)?
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let data = std.sys.Fs.read(args[0])?
+        let t = read_tape(data)
+        let book = empty_book()
+        let messages = t.ends.len() - 1
+        let snapshot = t.ends[0].to_u64()
+
+        report("message", messages) { =>
+            let sum: f64 = 0.0
+            book.bids.len = 0
+            book.asks.len = 0
+            book.apply(t.codes[0..snapshot], t.sizes[0..snapshot])
+            for m in 0..messages {
+                let from = t.ends[m].to_u64()
+                let to = t.ends[m + 1].to_u64()
+                book.apply(t.codes[from..to], t.sizes[from..to])
+                sum += book.best_bid.to_f64() + book.best_ask.to_f64()
+            }
+            sum
+        }?
+        report("replay", t.codes.len()) { =>
+            book.bids.len = 0
+            book.asks.len = 0
+            book.apply(t.codes, t.sizes)
+            (book.best_bid + book.best_ask + book.bids.len + book.asks.len).to_f64()
+        }?
+        report("depth", 200000) { =>
+            let sum: f64 = 0.0
+            for _ in 0..200000u64 {
+                book.depth(25)
+                sum += book.ladder.bid_totals[24] + book.ladder.ask_totals[24]
+            }
+            sum
+        }?
+
+        let n = t.close.len()
+        let sma = Vec.filled<f64>(n, 0.0)
+        let ema = Vec.filled<f64>(n, 0.0)
+        let rsi = Vec.filled<f64>(n, 0.0)
+        let vwap = Vec.filled<f64>(n, 0.0)
+        report("history", n) { =>
+            let s = Study.new(20, 50, 14, 1440)
+            s.fill(t.high, t.low, t.close, t.volume, mut sma, mut ema, mut rsi, mut vwap)
+            sma[n - 1] + ema[n - 1] + rsi[n - 1] + vwap[n - 1]
+        }?
+        let live = Study.new(20, 50, 14, 1440)
+        live.fill(t.high[0..n - 1], t.low[0..n - 1], t.close[0..n - 1], t.volume[0..n - 1], mut sma, mut ema, mut rsi, mut vwap)
+        report("tick", 500000) { =>
+            let sum: f64 = 0.0
+            for i in 0..500000u64 {
+                live.peek(t.close, 64100.0, 63900.0, 64000.0 + (i & 63).to_f64(), 5.0)
+                sum += live.sma_now + live.ema_now + live.rsi_now + live.vwap_now
+            }
+            sum
+        }?
+        let lengths = Vec.with_capacity<u32>(64)
+        for i in 0..64u32 { lengths.push(5 + i * 3) }
+        let profit = Vec.filled<f64>(64, 0.0)
+        report("sweep", n * 64) { =>
+            sweep(t.close, lengths, mut profit)
+            let sum: f64 = 0.0
+            for p in profit { sum += p }
+            sum
+        }?
+    }
+}

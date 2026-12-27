@@ -1,0 +1,62 @@
+/// The calls a JavaScript terminal can make. Structs and columns live in memory JavaScript got
+/// from `blood_alloc`; nothing here allocates.
+namespace terminal
+
+@export("book_bytes")
+pub fn book_bytes() -> u32 { std.mem.size_of<Book>().to_u32() }
+
+@export("study_bytes")
+pub fn study_bytes() -> u32 { std.mem.size_of<Study>().to_u32() }
+
+@export("book_apply")
+pub fn book_apply(mut b: Book, codes: [u32], sizes: [f64]) { b.apply(codes, sizes) }
+
+@export("book_depth")
+pub fn book_depth(mut b: Book, rows: u32) { b.depth(rows) }
+
+@export("study_open")
+pub fn study_open(mut s: Study, sma: u32, ema: u32, rsi: u32, session: u32) {
+    s = Study.new(sma, ema, rsi, session)
+}
+
+@export("study_fill")
+pub fn study_fill(
+    mut s: Study, high: [f64], low: [f64], close: [f64], volume: [f64],
+    mut sma: [f64], mut ema: [f64], mut rsi: [f64], mut vwap: [f64],
+) { s.fill(high, low, close, volume, mut sma, mut ema, mut rsi, mut vwap) }
+
+@export("study_peek")
+pub fn study_peek(mut s: Study, close: [f64], high: f64, low: f64, last: f64, volume: f64) {
+    s.peek(close, high, low, last, volume)
+}
+
+@export("sweep_run")
+pub fn sweep_run(close: [f64], lengths: [u32], mut profit: [f64]) { sweep(close, lengths, mut profit) }
+
+/// Does nothing, so a benchmark can weigh the call itself.
+@export("engine_noop")
+pub fn engine_noop(x: u32) -> u32 { x }
+
+/// Heap allocations since the module started, as Blood's runtime counts them.
+@export("engine_allocs")
+pub fn engine_allocs() -> u32 { std.perf.heap_allocs().to_u32() }
+
+/// Keeps every export alive; nobody calls it.
+@export("engine_root")
+pub fn root(mut b: Book, mut s: Study, flag: u32) -> u32 {
+    if flag == 0x0b100d {
+        book_apply(mut b, [2u32], [1.0])
+        book_depth(mut b, 1)
+        study_open(mut s, 1, 1, 1, 1)
+        let one: [f64; 1] = [1.0]
+        let a: [f64; 1] = [0.0]
+        let c: [f64; 1] = [0.0]
+        let d: [f64; 1] = [0.0]
+        let e: [f64; 1] = [0.0]
+        study_fill(mut s, one, one, one, one, mut a, mut c, mut d, mut e)
+        study_peek(mut s, one, 1.0, 1.0, 1.0, 1.0)
+        sweep_run(one, [1u32], mut a)
+        return book_bytes() + study_bytes() + engine_noop(1) + engine_allocs()
+    }
+    flag
+}
