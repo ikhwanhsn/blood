@@ -1,0 +1,114 @@
+/// The same liquid with no GPU at all: Blood splats, smooths, lights and packs every pixel.
+namespace body
+
+priv const BIG: f32 = 1.0e9
+
+/// Draw into `scratch.pixels`, `wide` by `high`, transparent where there is no liquid.
+// [soft]
+pub fn draw(mut w: World, wide: u32, high: u32) {
+    let used = wide.to_u64() * high.to_u64()
+    if used > SOFT { return }
+    for i in 0..used { w.scratch.depth[i] = -BIG }
+    let sx = wide.to_f32() / (w.frame.lens[0] * 2.0)
+    let r = sx * 1.25
+    let ox = w.frame.lens[2] - w.frame.lens[0]
+    let oy = w.frame.lens[3] + w.frame.lens[1]
+    for i in 0..w.steer.n.to_u64() {
+        let x = (w.liquid.pos[i * 4] - ox) * sx
+        let y = (oy - w.liquid.pos[i * 4 + 1]) * sx
+        let z = w.liquid.pos[i * 4 + 2]
+        splat(mut w.scratch.depth, wide, high, x, y, z, r, sx)
+    }
+    for _ in 0..3u64 {
+        smooth(w.scratch.depth, mut w.scratch.blur, wide, high)
+        smooth(w.scratch.blur, mut w.scratch.depth, wide, high)
+    }
+    shade(mut w, wide, high, sx)
+}
+// [/soft]
+
+priv fn splat(mut depth: [f32], wide: u32, high: u32, x: f32, y: f32, z: f32, r: f32, scale: f32) {
+    if x < r || y < r { return }
+    let x0 = (x - r).to_u32()
+    let y0 = (y - r).to_u32()
+    let x1 = std.num.min((x + r).to_u32() + 1, wide)
+    let y1 = std.num.min((y + r).to_u32() + 1, high)
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let dx = px.to_f32() + 0.5 - x
+            let dy = py.to_f32() + 0.5 - y
+            let d = r * r - dx * dx - dy * dy
+            if d > 0.0 {
+                let i = py.to_u64() * wide.to_u64() + px.to_u64()
+                depth[i] = std.f32.max(depth[i], z + std.f32.sqrt(d) / scale)
+            }
+        }
+    }
+}
+
+priv fn smooth(from: [f32], mut to: [f32], wide: u32, high: u32) {
+    let row = wide.to_u64()
+    for y in 1..high.to_u64() - 1 {
+        for x in 1..row - 1 {
+            let i = y * row + x
+            let c = from[i]
+            if c < -1.0e8 {
+                to[i] = c
+            } else {
+                let sum = c * 2.0
+                let count: f32 = 2.0
+                for j in [i - 1, i + 1, i - row, i + row] {
+                    let v = from[j]
+                    if v > c - 3.0 {
+                        sum += std.f32.min(v, c + 3.0)
+                        count += 1.0
+                    }
+                }
+                to[i] = sum / count
+            }
+        }
+    }
+}
+
+priv fn shade(mut w: World, wide: u32, high: u32, scale: f32) {
+    let row = wide.to_u64()
+    let paint = w.frame.paint
+    for i in 0..row * high.to_u64() { w.scratch.pixels[i] = 0 }
+    for y in 2..high.to_u64() - 2 {
+        for x in 2..row - 2 {
+            let i = y * row + x
+            let c = w.scratch.depth[i]
+            if c > -1.0e8 {
+                let l = w.scratch.depth[i - 1]
+                let r = w.scratch.depth[i + 1]
+                let u = w.scratch.depth[i - row]
+                let d = w.scratch.depth[i + row]
+                let edge = l < -1.0e8 || r < -1.0e8 || u < -1.0e8 || d < -1.0e8
+                let gx = if edge { 0.0f32 } else { std.f32.clamp((l - r) * scale * 0.5, -3.0, 3.0) }
+                let gy = if edge { 0.0f32 } else { std.f32.clamp((d - u) * scale * 0.5, -3.0, 3.0) }
+                let m = 1.0 / std.f32.sqrt(gx * gx + gy * gy + 1.0)
+                let nx = gx * m
+                let ny = gy * m
+                let lit = std.f32.max(nx * -0.42 + ny * 0.62 + m * 0.66, 0.0)
+                let shine = lit * lit
+                shine = shine * shine
+                shine = shine * shine
+                shine = shine * shine
+                let glint = std.f32.smoothstep(0.55, 0.8, shine) * 0.95
+                let rim = (1.0 - m) * 0.35
+                let body = 0.32 + 0.78 * lit
+                w.scratch.pixels[i] = pack(
+                    paint[0] * body * (1.0 - rim) + glint, paint[1] * body * (1.0 - rim) + glint,
+                    paint[2] * body * (1.0 - rim) + glint, if edge { 0.55 } else { 1.0 },
+                )
+            }
+        }
+    }
+}
+
+priv fn pack(r: f32, g: f32, b: f32, a: f32) -> u32 {
+    (std.f32.clamp(r, 0.0, 1.0) * 255.0).to_u32()
+        | ((std.f32.clamp(g, 0.0, 1.0) * 255.0).to_u32() << 8)
+        | ((std.f32.clamp(b, 0.0, 1.0) * 255.0).to_u32() << 16)
+        | ((a * 255.0).to_u32() << 24)
+}

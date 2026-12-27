@@ -1,0 +1,25 @@
+/// The pagination bug from Blood's README, and a shrinker small enough to read.
+namespace body
+
+// [shrink]
+pub fn page_count(rows: u32) -> u32 { rows / 25 }
+
+/// The property: every row fits on some page. It is false whenever the last page is partly full.
+pub fn holds(rows: u32) -> bool { page_count(rows) * 25 >= rows }
+
+/// The smallest step down that still fails, trying big cuts first.
+pub fn smaller(rows: u32) -> u32 {
+    let cut = rows / 2
+    while cut > 0 {
+        if !holds(rows - cut) { return rows - cut }
+        cut /= 2
+    }
+    rows
+}
+// [/shrink]
+
+/// A failing input to start from: 26 to 560 rows.
+pub fn failing(seed: u32) -> u32 {
+    let rows = 26 + (scatter(seed, 77) * 534.0).to_u32()
+    if holds(rows) { rows + 1 } else { rows }
+}

@@ -1,0 +1,30 @@
+/// Gravity is a service. The liquid asks for it with `needs { Gravity }` and never learns
+/// which planet it is on; whoever runs the step provides a layer.
+namespace body
+
+// [needs]
+pub service Gravity {
+    fn at(p: simd<f32, 4>, home: simd<f32, 4>) -> simd<f32, 4>;
+}
+
+pub layer Gravity.Earth: Gravity {
+    @inline(always)
+    fn at(_p: simd<f32, 4>, _home: simd<f32, 4>) -> simd<f32, 4> { vec(0.0, -0.075, 0.0, 0.0) }
+}
+
+pub layer Gravity.Moon: Gravity {
+    @inline(always)
+    fn at(_p: simd<f32, 4>, _home: simd<f32, 4>) -> simd<f32, 4> { vec(0.0, -0.0124, 0.0, 0.0) }
+}
+
+/// Nothing pulls down, so the liquid gathers on itself.
+pub layer Gravity.Orbit: Gravity {
+    @inline(always)
+    fn at(p: simd<f32, 4>, home: simd<f32, 4>) -> simd<f32, 4> { (home - p) * all(0.0022) }
+}
+
+pub layer Gravity.Sideways: Gravity {
+    @inline(always)
+    fn at(_p: simd<f32, 4>, _home: simd<f32, 4>) -> simd<f32, 4> { vec(0.075, 0.0, 0.0, 0.0) }
+}
+// [/needs]

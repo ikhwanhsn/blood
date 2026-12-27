@@ -1,0 +1,12 @@
+/// One body of liquid, simulated, staged and typeset in Blood.
+Package {
+    name: "body"
+    src: "src"
+    entry: "body.root"
+    deps: [
+        Dep { name: "motion", source: .Blood }
+        Dep { name: "noise", source: .Blood }
+    ]
+    caps: []
+    ffi: Ffi { symbols: ["body_*"] }
+}

@@ -1,0 +1,30 @@
+namespace body
+
+test "the shrinker walks 535 failing rows down to one" {
+    let rows: u32 = 535
+    let steps: u32 = 0
+    while smaller(rows) != rows {
+        rows = smaller(rows)
+        assert !holds(rows)
+        steps += 1
+    }
+    assert rows == 1
+    assert steps < 12
+}
+
+test "random starting points really fail" (seed: u64) {
+    assert !holds(failing(seed.to_u32()))
+}
+
+test "every letter and digit has strokes" {
+    for c in 48..58u32 { assert glyph(c).len() >= 4 }
+    for c in 65..91u32 { assert glyph(c).len() >= 4 }
+}
+
+test "each layer of gravity pulls its own way" {
+    let p = all(10.0)
+    let home = all(20.0)
+    provide { Gravity.Earth } { assert std.simd.f32x4.lane(Gravity.at(p, home), 1) < 0.0 }
+    provide { Gravity.Sideways } { assert std.simd.f32x4.lane(Gravity.at(p, home), 0) > 0.0 }
+    provide { Gravity.Orbit } { assert std.simd.f32x4.lane(Gravity.at(p, home), 0) > 0.0 }
+}

@@ -1,0 +1,485 @@
+/// The show: which chapter the scroll is on, what the liquid should be there, how the poster's
+/// rows are squeezed, and where the camera stands.
+namespace body
+
+pub const HERO: u32 = 0
+pub const OWN: u32 = 1
+pub const RACE: u32 = 2
+pub const NEEDS: u32 = 3
+pub const SHRINK: u32 = 4
+pub const CHECK: u32 = 5
+pub const WASM: u32 = 6
+pub const TYPE: u32 = 7
+
+/// Ground, then ink, for each chapter's poster.
+priv const TINTS: [u32; 16] = [
+    0xf3ecdf, 0xffb0cd, 0xff86b4, 0xf3ecdf, 0xe6ff2e, 0x14140f, 0x2b2bff, 0x8f9dff,
+    0x00b56a, 0x00432c, 0xe4002b, 0x93001c, 0x0a0a0d, 0x2a2a33, 0xf3ecdf, 0xffc91f,
+]
+/// The liquid itself; the last byte is how much of a mirror it is.
+priv const PAINT: [u32; 8] = [
+    0xe1002a00, 0xd1001f00, 0xff173a00, 0xff1c3c00, 0xff2f4d00, 0xf4ecdf00, 0xe8ecf5ff, 0xe1002a00,
+]
+/// Rows of the poster in each chapter.
+priv const BANDS: [u32; 8] = [3, 5, 4, 3, 6, 4, 5, 3]
+
+priv fn channel(c: u32, shift: u32) -> f32 { ((c >> shift) & 255).to_f32() / 255.0 }
+
+@derive(Copy)
+pub struct Room { x: f32, y: f32, wide: f32, high: f32 }
+
+/// Where on screen the liquid lives in a chapter, clear of the label.
+pub fn room(chapter: u32, aspect: f32, gx: f32, gy: f32) -> Room {
+    let high = gy - 4.0
+    let wide = std.f32.min(high * aspect, gx - 4.0)
+    if aspect < 1.0 {
+        return match chapter {
+            HERO => Room { x: 0.0, y: high * 0.14, wide: wide * 0.8, high: high * 0.46 }
+            TYPE => Room { x: 0.0, y: high * 0.25, wide: wide * 0.8, high: high * 0.27 }
+            _ => Room { x: 0.0, y: high * 0.215, wide: wide * 0.84, high: high * 0.36 }
+        }
+    }
+    match chapter {
+        HERO => Room { x: 0.0, y: high * 0.1, wide: wide * 0.87, high: high * 0.5 }
+        TYPE => Room { x: 0.0, y: high * 0.19, wide: wide * 0.84, high: high * 0.4 }
+        SHRINK => Room { x: wide * -0.19, y: 0.0, wide: wide * 0.56, high: high * 0.88 }
+        CHECK => Room { x: wide * 0.13, y: high * -0.03, wide: wide * 0.5, high: high * 0.72 }
+        OWN | NEEDS => Room { x: wide * 0.17, y: 0.0, wide: wide * 0.54, high: high * 0.74 }
+        _ => Room { x: wide * -0.17, y: 0.0, wide: wide * 0.54, high: high * 0.74 }
+    }
+}
+
+priv fn here(w: World) -> Room { room(w.stage.chapter, w.stage.aspect, w.steer.gx.to_f32(), w.steer.gy.to_f32()) }
+
+/// Fit the tank to the window. Drops are squeezed along, never dropped.
+pub fn resize(mut w: World, aspect: f32) {
+    let ox = w.steer.gx.to_f32()
+    let oy = w.steer.gy.to_f32()
+    if aspect >= 1.0 {
+        w.steer.gy = 60
+        w.steer.gx = std.f32.clamp(56.0 * aspect + 4.0, 60.0, 124.0).to_u32()
+    } else {
+        w.steer.gx = 48
+        w.steer.gy = std.f32.clamp(44.0 / aspect + 4.0, 48.0, 104.0).to_u32()
+    }
+    w.steer.gz = 28
+    w.stage.aspect = aspect
+    if ox > 0.0 {
+        let kx = w.steer.gx.to_f32() / ox
+        let ky = w.steer.gy.to_f32() / oy
+        for i in 0..w.steer.n.to_u64() {
+            w.liquid.pos[i * 4] *= kx
+            w.liquid.pos[i * 4 + 1] *= ky
+        }
+    }
+    walls(mut w, 0.0)
+}
+
+priv fn walls(mut w: World, tight: f32) {
+    let r = here(w)
+    let gx = w.steer.gx.to_f32()
+    let gy = w.steer.gy.to_f32()
+    let half = r.wide * 0.5
+    w.steer.lo = [mix(2.5, gx * 0.5 + r.x - half, tight), mix(2.5, gy * 0.5 + r.y - r.high * 0.5, tight), mix(2.5, 9.5, tight), 0.0]
+    w.steer.hi = [mix(gx - 2.5, gx * 0.5 + r.x + half, tight), mix(gy - 2.5, gy * 0.5 + r.y + r.high * 0.5, tight), mix(25.5, 18.5, tight), 0.0]
+    w.steer.centre = [gx * 0.5 + r.x, gy * 0.5 + r.y, 14.0, 0.0]
+}
+
+priv fn still(mut w: World) {
+    for g in 0..GROUPS {
+        w.stage.grouped[g * 4] = 0.0
+        w.stage.grouped[g * 4 + 1] = 0.0
+        w.stage.grouped[g * 4 + 2] = 0.0
+        w.stage.grouped[g * 4 + 3] = 1.0
+    }
+}
+
+priv fn spell(mut w: World, r: Room) {
+    let tall = w.stage.aspect < 1.0
+    let len = w.stage.text_len.to_u64()
+    let cols = if !tall { if len > 9 { (len + 1) / 2 } else { len } } else if len < 4 { len } else if len < 7 { 3 } else { 4 }
+    write(mut w.scratch, w.stage.text, len, std.num.max(cols, 1), r.wide, r.high)
+    let most = if tall { r.wide * 0.06 } else { r.high * 0.085 }
+    cast(mut w.scratch, w.steer.n, r.wide + most * 2.0, r.high + most * 2.0, most)
+}
+
+priv fn set_text(mut w: World, a: [u32]) {
+    for i in 0..a.len() { w.stage.text[i] = a[i] }
+    w.stage.text_len = a.len().to_u32()
+}
+
+/// Decide the shape for the chapter and state we are in, and hand out the spots.
+pub fn pose(mut w: World, linger: f32) {
+    let r = here(w)
+    let n = w.steer.n
+    let all_of = n.to_u64()
+    let tall = w.stage.aspect < 1.0
+    match w.stage.chapter {
+        HERO => {
+            if tall { set_text(mut w, [66, 76, 79, 79, 68, 64]) } else { set_text(mut w, [66, 76, 79, 79, 68]) }
+            if tall {
+                write(mut w.scratch, w.stage.text, 6, 2, r.wide, r.high)
+                cast(mut w.scratch, n, r.wide + 6.0, r.high + 6.0, 3.0)
+            } else {
+                spell(mut w, r)
+            }
+        }
+        OWN => {
+            let side = if w.stage.choice % 2 == 0 { -1.0f32 } else { 1.0 }
+            if tall { orb(mut w.scratch, 0, all_of, side * r.wide * 0.3, 0.0, 0.0, 0, 1.0) } else { orb(mut w.scratch, 0, all_of, side * r.wide * 0.3, side * r.high * -0.12, 0.0, 0, 1.0) }
+        }
+        RACE => {
+            if w.stage.step == 2 {
+                orb(mut w.scratch, 0, all_of, 0.0, r.high * 0.1, 0.0, 0, 1.0)
+            } else {
+                for l in 0..3u64 {
+                    orb(mut w.scratch, l * all_of / 3, (l + 1) * all_of / 3, (l.to_f32() - 1.0) * r.wide * 0.33, 0.0, 0.0, l.to_u32(), 2.0)
+                }
+            }
+        }
+        SHRINK => droplets(mut w.scratch, n, w.stage.step, r.wide, r.high)
+        CHECK => {
+            listing(mut w.scratch, r.wide, r.high)
+            cast(mut w.scratch, n, r.wide + 5.0, r.high + 5.0, r.high * 0.055)
+        }
+        WASM => {
+            if w.stage.step % 2 == 0 {
+                knot(mut w.scratch, n, std.f32.min(r.wide * 0.42, r.high * 0.42))
+            } else {
+                digits(mut w)
+                spell(mut w, r)
+            }
+        }
+        TYPE => {
+            if w.stage.text_len == 0 { set_text(mut w, [60]) }
+            spell(mut w, r)
+        }
+        _ => return
+    }
+    assign(mut w, linger)
+}
+
+/// The module's own size, in whole kilobytes, as text.
+priv fn digits(mut w: World) {
+    let kb = (w.stage.bytes + 512) / 1024
+    let a = 48 + kb / 100 % 10
+    let b = 48 + kb / 10 % 10
+    let c = 48 + kb % 10
+    if kb >= 100 { set_text(mut w, [a, b, c, 75]) } else { set_text(mut w, [b, c, 75, 66]) }
+}
+
+/// A new chapter: reset its counters and let the liquid find the new shape.
+pub fn enter(mut w: World, chapter: u32) {
+    w.stage.chapter = chapter
+    w.stage.entered = w.steer.clock
+    w.stage.beat = 0.0
+    w.stage.choice = 0
+    w.stage.step = match chapter {
+        SHRINK => 535
+        _ => 0
+    }
+    if chapter == TYPE { set_text(mut w, [72, 69, 76, 76, 79]) }
+    still(mut w)
+    walls(mut w, 0.0)
+    if chapter == RACE { line_up(mut w) }
+    pose(mut w, 6.0)
+}
+
+/// Three lanes with three made-up latencies. The liquid decides who is first.
+priv fn line_up(mut w: World) {
+    w.stage.step = 0
+    w.stage.beat = 0.0
+    w.stage.seed += 1
+    for l in 0..3u64 {
+        w.stage.lanes[l * 4] = 0.0
+        w.stage.lanes[l * 4 + 1] = std.f32.floor(8.0 + scatter(w.stage.seed, l.to_u32() + 21) * 52.0)
+        w.stage.lanes[l * 4 + 2] = 0.0
+    }
+    w.stage.choice = 0
+}
+
+/// The button on the label. What it means depends on the chapter.
+pub fn act(mut w: World, value: u32) {
+    match w.stage.chapter {
+        OWN => {
+            w.stage.choice += 1
+            w.stage.beat = 0.0
+            pose(mut w, 34.0)
+        }
+        RACE => {
+            line_up(mut w)
+            still(mut w)
+            pose(mut w, 6.0)
+        }
+        NEEDS => w.stage.choice = value
+        SHRINK => {
+            w.stage.seed += 1
+            w.stage.step = failing(w.stage.seed)
+            w.stage.beat = -1.0
+            pose(mut w, 8.0)
+        }
+        WASM => {
+            w.stage.step += 1
+            w.stage.beat = 0.0
+            pose(mut w, 8.0)
+        }
+        _ => {}
+    }
+}
+
+/// Mean height of a lane's drops, from the drops themselves.
+priv fn lane_height(q: Liquid, n: u64, lane: u32) -> f32 {
+    let sum: f32 = 0.0
+    let count: f32 = 0.0
+    for i in 0..n {
+        if q.group[i] == lane {
+            sum += q.pos[i * 4 + 1]
+            count += 1.0
+        }
+    }
+    sum / std.f32.max(count, 1.0)
+}
+
+// [race]
+priv fn race_on(mut w: World, dt: f32) {
+    let r = here(w)
+    let n = w.steer.n.to_u64()
+    let floor = r.high * -0.36
+    let finish = r.high * 0.3
+    w.stage.beat += dt
+    if w.stage.step == 0 {
+        for l in 0..3u64 {
+            let ms = w.stage.lanes[l * 4 + 1]
+            let slip = 0.75 + 0.5 * scatter((w.stage.beat * 3.0).to_u32(), l.to_u32() + w.stage.seed * 5)
+            if w.stage.beat > 1.6 { w.stage.lanes[l * 4] += dt * slip * 13.0 / (ms + 14.0) }
+            w.stage.grouped[l * 4 + 1] = mix(floor, finish + 4.0, std.f32.min(w.stage.lanes[l * 4], 1.0))
+            w.stage.lanes[l * 4 + 2] = lane_height(w.liquid, n, l.to_u32()) - w.steer.centre[1]
+        }
+        for l in 0..3u64 {
+            if w.stage.lanes[l * 4 + 2] >= finish && w.stage.step == 0 {
+                w.stage.step = 1
+                w.stage.beat = 0.0
+                w.stage.choice = l.to_u32() + 1
+                for other in 0..3u64 {
+                    if other != l { w.stage.grouped[other * 4 + 3] = 0.0 }
+                }
+            }
+        }
+    } else if w.stage.step == 1 && w.stage.beat > 1.5 {
+        w.stage.step = 2
+        still(mut w)
+        pose(mut w, 10.0)
+    } else if w.stage.beat > 6.5 {
+        line_up(mut w)
+        still(mut w)
+        pose(mut w, 8.0)
+    }
+}
+// [/race]
+
+/// Advance the chapter's own clockwork by `dt` seconds.
+priv fn play(mut w: World, dt: f32) {
+    let age = (w.steer.clock - w.stage.entered) / 24.0
+    let calm = w.stage.calm != 0
+    w.steer.gain = 0.26
+    w.steer.speed = 3.0
+    w.steer.swirl = if calm { 0.0 } else { 1.1 }
+    w.steer.pull = 0.0
+    w.steer.stiff = 0.45
+    let yaw: f32 = w.stage.yaw.x * 0.5
+    let pitch: f32 = w.stage.pitch.x * 0.4
+    let sway = if calm { 0.0f32 } else { 1.0 }
+    match w.stage.chapter {
+        HERO => {
+            yaw += 0.1 * sway * std.f32.sin(age * 0.7)
+            pitch += 0.05 * sway * std.f32.sin(age * 0.9)
+        }
+        RACE => {
+            race_on(mut w, dt)
+            w.steer.pull = if w.stage.step == 1 { 3.0 } else { 0.0 }
+        }
+        NEEDS => {
+            let t = std.f32.clamp(age * 1.2, 0.0, 1.0)
+            walls(mut w, t * t * (3.0 - 2.0 * t))
+            w.steer.gain = 0.0
+            w.steer.pull = 1.6
+            w.steer.stiff = 2.6
+        }
+        SHRINK => {
+            w.stage.beat += dt
+            if w.stage.beat > (if w.stage.step > 70 { 1.2f32 } else { 2.1 }) && w.stage.step > 1 {
+                w.stage.beat = 0.0
+                w.stage.step = smaller(w.stage.step)
+                w.stage.lanes[0] += 1.0
+                pose(mut w, 1.5)
+            }
+            yaw += 0.22 * sway * std.f32.sin(age * 0.5)
+        }
+        CHECK => {
+            w.stage.beat += dt
+            let lift = (w.steer.hand[1] - w.steer.centre[1]) / here(w).high
+            let over = (w.steer.hand[0] - w.steer.centre[0]).abs() < here(w).wide * 0.55 && lift.abs() < 0.56
+            let line = if over { (std.f32.clamp(0.5 - lift, 0.0, 1.0) * 7.0 + 0.5).to_u32() } else { (w.stage.beat * 0.8).to_u32() * 5 % 8 }
+            w.stage.lanes[0] = line.to_f32()
+            for g in 0..8u64 {
+                let on = g == line.to_u64()
+                let z = if on { 4.5f32 } else { 0.0 }
+                let ease = 1.0 - std.f32.exp(dt * -7.0)
+                w.stage.grouped[g * 4 + 2] += (z - w.stage.grouped[g * 4 + 2]) * ease
+                let x = if on { here(w).wide * 0.12 + 0.7 * sway * std.f32.sin(age * 9.0) } else { 0.0 }
+                w.stage.grouped[g * 4] += (x - w.stage.grouped[g * 4]) * ease
+            }
+            yaw += -0.42 + 0.06 * sway * std.f32.sin(age * 0.6)
+            pitch += 0.14
+        }
+        WASM => {
+            w.stage.beat += dt
+            if w.stage.beat > 7.0 && !calm {
+                w.stage.beat = 0.0
+                w.stage.step += 1
+                pose(mut w, 10.0)
+            }
+            if w.stage.step % 2 == 0 { yaw += 0.95 * sway * std.f32.sin(age * 0.8) } else { yaw += 0.3 * sway * std.f32.sin(age * 1.1) }
+        }
+        TYPE => yaw += 0.08 * sway * std.f32.sin(age * 0.8)
+        _ => {}
+    }
+    w.steer.turn = [std.f32.cos(yaw), std.f32.sin(yaw), std.f32.cos(pitch), std.f32.sin(pitch)]
+    if w.stage.chapter == OWN { w.stage.beat += dt }
+}
+
+/// The poster: every chapter owns a stack of rows, and scrolling crushes one stack under the
+/// next. Heights inside a stack breathe on Perlin noise.
+// [poster]
+priv fn poster(mut w: World) {
+    let s = std.f32.clamp(w.stage.scroll.x, 0.0, 7.0)
+    let first = std.f32.min(std.f32.floor(s), 6.0)
+    let share = motion.ease_at(motion.Ease.whip(), std.f32.clamp((s - first - 0.18) / 0.64, 0.0, 1.0))
+    let field = noise.Noise { seed: 9 }
+    let t = if w.stage.calm != 0 { 0.0f32 } else { w.steer.clock / 24.0 }
+    let row: u64 = 0
+    let top: f32 = 0.0
+    for c in 0..2u32 {
+        let chapter = first.to_u32() + c
+        let tall = if c == 0 { 1.0 - share } else { share }
+        let bands = BANDS[chapter.to_u64()]
+        let weights: [f32; 8] = [0.0f32; 8]
+        let sum: f32 = 0.0
+        for b in 0..bands {
+            let lift = field.perlin2(b.to_f32() * 1.7 + chapter.to_f32() * 9.0 + 0.5, t * 0.32 + s * 1.5).value
+            weights[b.to_u64()] = std.f32.exp(lift * 2.6)
+            sum += weights[b.to_u64()]
+        }
+        for b in 0..bands {
+            let high = tall * weights[b.to_u64()] / sum
+            let way = if b % 2 == 0 { 1.0f32 } else { -1.0 }
+            w.frame.rows[row * 4] = top
+            top += high
+            w.frame.rows[row * 4 + 1] = top
+            w.frame.rows[row * 4 + 2] = chapter.to_f32()
+            w.frame.rows[row * 4 + 3] = way * (t * 0.035 + s * 0.5) + b.to_f32() * 0.37
+            row += 1
+        }
+    }
+    w.frame.row_count = row.to_f32()
+}
+// [/poster]
+
+priv fn paint(mut w: World) {
+    for i in 0..16u64 {
+        w.frame.tints[i * 4] = channel(TINTS[i], 16)
+        w.frame.tints[i * 4 + 1] = channel(TINTS[i], 8)
+        w.frame.tints[i * 4 + 2] = channel(TINTS[i], 0)
+        w.frame.tints[i * 4 + 3] = 1.0
+    }
+    let s = std.f32.clamp(w.stage.scroll.x, 0.0, 7.0)
+    let a = std.f32.min(std.f32.floor(s), 6.0)
+    let t = std.f32.smoothstep(0.35, 0.65, s - a)
+    let p = PAINT[a.to_u64()]
+    let q = PAINT[a.to_u64() + 1]
+    w.frame.paint = [
+        mix(channel(p, 24), channel(q, 24), t), mix(channel(p, 16), channel(q, 16), t),
+        mix(channel(p, 8), channel(q, 8), t), mix(channel(p, 0), channel(q, 0), t),
+    ]
+}
+
+/// Column-major matrices, as the GPU wants them.
+priv fn camera(mut w: World) {
+    let gx = w.steer.gx.to_f32()
+    let gy = w.steer.gy.to_f32()
+    let high = gy - 4.0
+    let far = high * 2.0
+    let yaw = w.stage.yaw.x * 0.16
+    let pitch = w.stage.pitch.x * 0.12
+    let cy = std.f32.cos(yaw)
+    let sy = std.f32.sin(yaw)
+    let cp = std.f32.cos(pitch)
+    let sp = std.f32.sin(pitch)
+    let mx = gx * 0.5
+    let my = gy * 0.5
+    let mz: f32 = 14.0
+    w.frame.view = [
+        cy, sy * sp, -sy * cp, 0.0,
+        0.0, cp, sp, 0.0,
+        sy, -cy * sp, cy * cp, 0.0,
+        -(cy * mx + sy * mz), -(sy * sp * mx + cp * my - cy * sp * mz), sy * cp * mx - sp * my - cy * cp * mz - far, 1.0,
+    ]
+    let near: f32 = 20.0
+    let deep: f32 = far + 60.0
+    w.frame.proj = [
+        4.0 / w.stage.aspect, 0.0, 0.0, 0.0,
+        0.0, 4.0, 0.0, 0.0,
+        0.0, 0.0, (deep + near) / (near - deep), -1.0,
+        0.0, 0.0, 2.0 * deep * near / (near - deep), 0.0,
+    ]
+    w.frame.lens = [high * w.stage.aspect * 0.5, high * 0.5, mx, my]
+}
+
+/// Count what the labels print. Every number comes from the drops as they are now.
+// [ledger]
+pub fn ledger(mut w: World) {
+    let n = w.steer.n.to_u64()
+    let left: u32 = 0
+    let right: u32 = 0
+    let held: u32 = 0
+    let quick: f32 = 0.0
+    let r = here(w)
+    let near = std.f32.max(r.wide * 0.3 - std.f32.cbrt(n.to_f32() * 0.0398) - 1.0, 0.5)
+    for i in 0..n {
+        let x = w.liquid.pos[i * 4]
+        let y = w.liquid.pos[i * 4 + 1]
+        let z = w.liquid.pos[i * 4 + 2]
+        if x >= 2.0 && y >= 2.0 && z >= 2.0 && x <= 122.0 && y <= 102.0 && z <= 26.0 { held += 1 }
+        if x < w.steer.centre[0] - near { left += 1 }
+        if x > w.steer.centre[0] + near { right += 1 }
+        let vx = w.liquid.vel[i * 4]
+        let vy = w.liquid.vel[i * 4 + 1]
+        quick = std.f32.max(quick, vx * vx + vy * vy)
+    }
+    w.frame.tally = [
+        held.to_f32(), left.to_f32(), right.to_f32(), std.f32.sqrt(quick),
+        w.stage.step.to_f32(), w.stage.choice.to_f32(), w.stage.lanes[0], w.stage.chapter.to_f32(),
+    ]
+}
+// [/ledger]
+
+/// One animation frame: `dt` seconds of show and `steps` steps of liquid.
+pub fn tick(mut w: World, dt: f32, scroll: f32, steps: u32) {
+    w.stage.scroll.to = scroll
+    if w.stage.calm != 0 { w.stage.scroll.x = scroll }
+    glide(mut w.stage.scroll, motion.DRIFT.exit, dt)
+    glide(mut w.stage.yaw, motion.CAMERA.enter, dt)
+    glide(mut w.stage.pitch, motion.CAMERA.enter, dt)
+    let now = std.f32.clamp(scroll + 0.5, 0.0, 7.0).to_u32()
+    if now != w.stage.chapter { enter(mut w, now) }
+    play(mut w, dt)
+    let planet = if w.stage.chapter == NEEDS { w.stage.choice } else { 0 }
+    for _ in 0..steps {
+        run(mut w, planet)
+        w.steer.clock += 0.2
+    }
+    poster(mut w)
+    paint(mut w)
+    camera(mut w)
+    ledger(mut w)
+}
