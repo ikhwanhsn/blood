@@ -1,0 +1,9 @@
+/// The order book and indicator engine of a trading terminal, for WebAssembly and native code.
+Package {
+    name: "terminal"
+    src: "src"
+    entry: "terminal.root"
+    deps: []
+    caps: [.Fs, .Env, .Stdio]
+    ffi: Ffi { symbols: ["book_*", "study_*", "sweep_*", "engine_*"] }
+}

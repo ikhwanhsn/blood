@@ -1,0 +1,140 @@
+/// SMA, EMA, RSI and VWAP in one pass over closed candles, then one constant-time step for each
+/// price change of the open candle. Values that need more history are NaN.
+namespace terminal
+
+@repr(C)
+pub struct Study {
+    sma_len: u32
+    ema_len: u32
+    rsi_len: u32
+    /// candles in one VWAP session
+    session: u32
+    /// closed candles taken in so far
+    count: u32
+    /// candles into the current session
+    into: u32
+    /// one over the SMA length, the EMA's weight for a new close, one over the RSI length
+    share: f64
+    rate: f64
+    keep: f64
+    sum: f64
+    ema: f64
+    gain: f64
+    loss: f64
+    prev: f64
+    money: f64
+    volume: f64
+    sma_now: f64
+    ema_now: f64
+    rsi_now: f64
+    vwap_now: f64
+}
+
+pub const THIRD: f64 = 1.0 / 3.0
+pub const NAN: f64 = std.f64.from_bits(0x7ff8_0000_0000_0000)
+
+pub fn Study.new(sma: u32, ema: u32, rsi: u32, session: u32) -> Study {
+    let sma_len = std.num.max(sma, 1)
+    let ema_len = std.num.max(ema, 1)
+    let rsi_len = std.num.max(rsi, 1)
+    Study {
+        sma_len, ema_len, rsi_len, session: std.num.max(session, 1), count: 0, into: 0,
+        share: 1.0 / sma_len.to_f64(), rate: 2.0 / (ema_len.to_f64() + 1.0), keep: 1.0 / rsi_len.to_f64(), sum: 0.0, ema: 0.0, gain: 0.0, loss: 0.0,
+        prev: 0.0, money: 0.0, volume: 0.0, sma_now: NAN, ema_now: NAN, rsi_now: NAN, vwap_now: NAN,
+    }
+}
+
+/// Take in one candle. `old` is the close that leaves the SMA window; `WARM` is false once every
+/// indicator has enough history.
+@inline(always)
+@overflow(wrap)
+priv fn Study.step(mut s: Study, old: f64, high: f64, low: f64, close: f64, volume: f64, warm: bool) {
+    let i = s.count
+    s.sum += close
+    if !warm || i >= s.sma_len { s.sum -= old }
+    s.sma_now = if !warm || i + 1 >= s.sma_len { s.sum * s.share } else { NAN }
+
+    if !warm || i >= s.ema_len {
+        s.ema += (close - s.ema) * s.rate
+        s.ema_now = s.ema
+    } else {
+        s.ema += close
+        if i + 1 == s.ema_len {
+            s.ema = s.ema / s.ema_len.to_f64()
+            s.ema_now = s.ema
+        }
+    }
+
+    let change = if warm && i == 0 { 0.0 } else { close - s.prev }
+    let up = std.f64.max(change, 0.0)
+    let down = up - change
+    s.prev = close
+    if !warm || i > s.rsi_len {
+        s.gain += (up - s.gain) * s.keep
+        s.loss += (down - s.loss) * s.keep
+    } else {
+        s.gain += up
+        s.loss += down
+        if i == s.rsi_len {
+            s.gain = s.gain / s.rsi_len.to_f64()
+            s.loss = s.loss / s.rsi_len.to_f64()
+        }
+    }
+    if s.into == s.session {
+        s.into = 0
+        s.money = 0.0
+        s.volume = 0.0
+    }
+    s.into += 1
+    s.money += (high + low + close) * THIRD * volume
+    s.volume += volume
+    // RSI and VWAP each need a division, the slowest step here, so they share one.
+    let under = std.simd.f64x2.from_array([s.gain + s.loss, s.volume])
+    let ratio = std.simd.f64x2.select(
+        under > std.simd.f64x2.splat(0.0),
+        std.simd.f64x2.from_array([100.0 * s.gain, s.money]) / under,
+        std.simd.f64x2.from_array([50.0, close]),
+    )
+    if !warm || i >= s.rsi_len { s.rsi_now = std.simd.f64x2.lane(ratio, 0) }
+    s.vwap_now = std.simd.f64x2.lane(ratio, 1)
+    s.count = i + 1
+}
+
+/// Take in every candle of the columns from `study.count` on, writing each indicator's column.
+@overflow(wrap)
+pub fn Study.fill(
+    mut study: Study, high: [f64], low: [f64], close: [f64], volume: [f64],
+    mut sma: [f64], mut ema: [f64], mut rsi: [f64], mut vwap: [f64],
+) {
+    let s = study.clone()
+    let n = close.len()
+    let window = s.sma_len.to_u64()
+    let ready = std.num.max(window, std.num.max(s.ema_len.to_u64(), s.rsi_len.to_u64() + 1))
+    let first = s.count.to_u64()
+    for i in first..n {
+        let old = if i >= window { close[i - window] } else { 0.0 }
+        if i < ready {
+            s.step(old, high[i], low[i], close[i], volume[i], true)
+        } else {
+            s.step(old, high[i], low[i], close[i], volume[i], false)
+        }
+        sma[i] = s.sma_now
+        ema[i] = s.ema_now
+        rsi[i] = s.rsi_now
+        vwap[i] = s.vwap_now
+    }
+    study = s
+}
+
+/// The indicators as they stand with the open candle, without closing it.
+pub fn Study.peek(mut study: Study, close: [f64], high: f64, low: f64, last: f64, volume: f64) {
+    let s = study.clone()
+    let i = s.count.to_u64()
+    let window = s.sma_len.to_u64()
+    let old = if i >= window { close[i - window] } else { 0.0 }
+    s.step(old, high, low, last, volume, true)
+    study.sma_now = s.sma_now
+    study.ema_now = s.ema_now
+    study.rsi_now = s.rsi_now
+    study.vwap_now = s.vwap_now
+}

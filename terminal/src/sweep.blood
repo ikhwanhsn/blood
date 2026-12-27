@@ -1,0 +1,58 @@
+/// Try many EMA lengths on the same closes: hold while the last close is above its EMA, and add up
+/// the price change held. Eight lengths run side by side in SIMD lanes.
+namespace terminal
+
+@overflow(wrap)
+pub fn sweep(close: [f64], lengths: [u32], mut profit: [f64]) {
+    let groups = lengths.len() / 8
+    for g in 0..groups { lanes(close, lengths, mut profit, g * 8) }
+    for k in groups * 8..lengths.len() {
+        let e = close[0]
+        let held: f64 = 0.0
+        let rate = 2.0 / (lengths[k].to_f64() + 1.0)
+        for i in 1..close.len() {
+            if close[i - 1] > e { held += close[i] - close[i - 1] }
+            e += (close[i] - e) * rate
+        }
+        profit[k] = held
+    }
+}
+
+priv fn rates(lengths: [u32], at: u64) -> simd<f64, 2> {
+    std.simd.f64x2.from_array([2.0 / (lengths[at].to_f64() + 1.0), 2.0 / (lengths[at + 1].to_f64() + 1.0)])
+}
+
+@overflow(wrap)
+priv fn lanes(close: [f64], lengths: [u32], mut profit: [f64], at: u64) {
+    let zero = std.simd.f64x2.splat(0.0)
+    let k0 = rates(lengths, at)
+    let k1 = rates(lengths, at + 2)
+    let k2 = rates(lengths, at + 4)
+    let k3 = rates(lengths, at + 6)
+    let last = std.simd.f64x2.splat(close[0])
+    let e0 = last
+    let e1 = last
+    let e2 = last
+    let e3 = last
+    let p0 = zero
+    let p1 = zero
+    let p2 = zero
+    let p3 = zero
+    for i in 1..close.len() {
+        let now = std.simd.f64x2.splat(close[i])
+        let change = now - last
+        p0 = p0 + std.simd.f64x2.select(last > e0, change, zero)
+        p1 = p1 + std.simd.f64x2.select(last > e1, change, zero)
+        p2 = p2 + std.simd.f64x2.select(last > e2, change, zero)
+        p3 = p3 + std.simd.f64x2.select(last > e3, change, zero)
+        e0 = e0 + (now - e0) * k0
+        e1 = e1 + (now - e1) * k1
+        e2 = e2 + (now - e2) * k2
+        e3 = e3 + (now - e3) * k3
+        last = now
+    }
+    std.simd.f64x2.store_slice(p0, mut profit, at)
+    std.simd.f64x2.store_slice(p1, mut profit, at + 2)
+    std.simd.f64x2.store_slice(p2, mut profit, at + 4)
+    std.simd.f64x2.store_slice(p3, mut profit, at + 6)
+}
