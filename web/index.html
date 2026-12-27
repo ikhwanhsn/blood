@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-visual">
+<title>Blood: one body of liquid</title>
+<meta name="description" content="24,576 drops of liquid, simulated, staged and typeset in the Blood programming language, running in your browser as WebAssembly.">
+<meta name="theme-color" content="#f3ecdf">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23e1002a' d='M16 1 27 17a13 13 0 1 1-22 0Z'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script>try{document.documentElement.lang=localStorage.getItem('lang')||(navigator.language.startsWith('id')?'id':'en')}catch{}</script>
+<script type="module" src="main.js"></script>
+</head>
+<body>
+<canvas id="gpu" aria-hidden="true"></canvas>
+<canvas id="soft" aria-hidden="true"></canvas>
+<div class="corner">
+  <button id="pixels" type="button" aria-pressed="false"><span lang="en">Let Blood draw the pixels</span><span lang="id">Biarkan Blood menggambar pikselnya</span></button>
+  <button id="lang" type="button" aria-label="Ganti bahasa / Switch language"><span lang="en">Indonesia</span><span lang="id">English</span></button>
+</div>
+<main>
+
+<section id="blood">
+  <article class="label wide">
+    <h1><span class="sr">Blood. </span><span lang="en"><span class="drops">24,576</span> drops of a programming language</span><span lang="id"><span class="drops">24.576</span> tetes bahasa pemrograman</span></h1>
+    <div>
+      <p><span lang="en">Blood is a new language that compiles to native code and WebAssembly. Every drop on this page is moved by Blood, live in your browser.</span><span lang="id">Blood adalah bahasa baru yang dikompilasi ke kode native dan WebAssembly. Setiap tetes di halaman ini digerakkan oleh Blood, langsung di browser kamu.</span></p>
+      <p class="cue"><span lang="en">Drag through it. Hold to pull. Then scroll.</span><span lang="id">Sapu cairannya. Tahan untuk menarik. Lalu gulir.</span></p>
+    </div>
+  </article>
+</section>
+
+<section id="move">
+  <article class="label left">
+    <h2><span lang="en">One owner. Always.</span><span lang="id">Satu pemilik. Selalu.</span></h2>
+    <p><span lang="en">In Blood, every value has one owner. Move it and the old name is empty. The compiler checks this, so there is no garbage collector, and no lifetime parameters to write.</span><span lang="id">Di Blood, setiap nilai punya satu pemilik. Pindahkan, dan nama lamanya jadi kosong. Compiler yang memeriksanya, jadi tidak ada garbage collector dan tidak perlu menulis parameter lifetime.</span></p>
+    <table>
+      <tr><th>a</th><td id="own-a">0</td></tr>
+      <tr><th><span lang="en">in the air</span><span lang="id">di udara</span></th><td id="own-air">0</td></tr>
+      <tr><th>b</th><td id="own-b">0</td></tr>
+      <tr class="sum"><th><span lang="en">drops accounted for</span><span lang="id">tetes terhitung</span></th><td id="own-all">0</td></tr>
+    </table>
+    <div class="acts"><button type="button" data-act="0"><code>move</code> <span lang="en">it across</span><span lang="id">ke seberang</span></button></div>
+    <details data-code="assign"><summary><span lang="en">Running now:</span><span lang="id">Sedang berjalan:</span> <b></b></summary><pre tabindex="0"></pre></details>
+  </article>
+</section>
+
+<section id="race">
+  <article class="label right">
+    <h2><span lang="en">First one wins. The rest let go.</span><span lang="id">Yang pertama menang. Sisanya berhenti.</span></h2>
+    <p><span lang="en">Blood’s <code>race</code> takes the first result, cancels the other tasks and waits for them to stop. Nothing keeps running behind your back.</span><span lang="id"><code>race</code> di Blood mengambil hasil pertama, membatalkan tugas lain, lalu menunggu semuanya berhenti. Tidak ada yang diam-diam terus berjalan.</span></p>
+    <table class="lanes">
+      <tr id="lane-0"><th>primary</th><td id="ms-0"></td></tr>
+      <tr id="lane-1"><th>replica</th><td id="ms-1"></td></tr>
+      <tr id="lane-2"><th>cache</th><td id="ms-2"></td></tr>
+    </table>
+    <div class="acts"><button type="button" data-act="0"><span lang="en">Race again</span><span lang="id">Balapan lagi</span></button></div>
+    <p class="fine"><span lang="en">These are three lumps of liquid with random latencies. Blood in WebAssembly has a single thread, so the real <code>race</code> has nobody to race here.</span><span lang="id">Ini tiga gumpal cairan dengan latensi acak. Blood di WebAssembly hanya punya satu thread, jadi <code>race</code> yang asli tidak punya lawan di sini.</span></p>
+    <details data-code="race"><summary><span lang="en">Running now:</span><span lang="id">Sedang berjalan:</span> <b></b></summary><pre tabindex="0"></pre></details>
+  </article>
+</section>
+
+<section id="needs">
+  <article class="label left">
+    <h2><span lang="en">Gravity is a dependency.</span><span lang="id">Gravitasi itu dependensi.</span></h2>
+    <p><span lang="en">Blood functions list the services they use. This liquid <code>needs { Gravity }</code>, and whoever runs it provides the planet. Tests swap out clocks and file systems the same way.</span><span lang="id">Fungsi di Blood mencantumkan layanan yang dipakainya. Cairan ini <code>needs { Gravity }</code>, dan yang menjalankannya menentukan planetnya. Tes mengganti jam dan sistem berkas dengan cara yang sama.</span></p>
+    <div class="acts" role="radiogroup" aria-label="Gravity">
+      <button type="button" role="radio" aria-checked="true" data-act="0">Earth</button><button type="button" role="radio" aria-checked="false" data-act="1">Moon</button><button type="button" role="radio" aria-checked="false" data-act="2">Orbit</button><button type="button" role="radio" aria-checked="false" data-act="3">Sideways</button>
+    </div>
+    <details data-code="provide"><summary><span lang="en">Running now:</span><span lang="id">Sedang berjalan:</span> <b></b></summary><pre tabindex="0"></pre></details>
+    <details data-code="needs"><summary><span lang="en">Running now:</span><span lang="id">Sedang berjalan:</span> <b></b></summary><pre tabindex="0"></pre></details>
+  </article>
+</section>
+
+<section id="shrink">
+  <article class="label right">
+    <h2><span lang="en">535 rows break it. So does one.</span><span lang="id">535 baris merusaknya. Satu baris juga.</span></h2>
+    <p><span lang="en">When a generated test fails, Blood shrinks the input to a small example. Every step you see still triggers the same pagination bug, down to one you can hold in your head.</span><span lang="id">Saat tes dengan input acak gagal, Blood mengecilkan inputnya jadi contoh kecil. Setiap langkah di sini tetap memicu bug paginasi yang sama, sampai cukup kecil untuk dibayangkan.</span></p>
+    <p class="big"><output id="rows">535</output> <span lang="en">failing rows</span><span lang="id">baris gagal</span></p>
+    <div class="acts"><button type="button" data-act="0"><span lang="en">Break it again</span><span lang="id">Rusak lagi</span></button></div>
+    <p class="fine"><span lang="en">The bug is from Blood’s README. The shrinker running here is a small one written for this page.</span><span lang="id">Bug ini dari README Blood. Pengecil yang berjalan di sini adalah versi kecil yang ditulis untuk halaman ini.</span></p>
+    <details data-code="shrink"><summary><span lang="en">Running now:</span><span lang="id">Sedang berjalan:</span> <b></b></summary><pre tabindex="0"></pre></details>
+  </article>
+</section>
+
+<section id="check">
+  <article class="label left">
+    <h2><span lang="en">Change one line. Keep the rest.</span><span lang="id">Ubah satu baris. Sisanya tetap.</span></h2>
+    <p><span lang="en"><code>blood check</code> reuses earlier results. In Blood’s own 3.6 million lines, checking a one-line change to a compiler function took about 0.2 seconds.</span><span lang="id"><code>blood check</code> memakai ulang hasil sebelumnya. Di 3,6 juta baris kode Blood sendiri, memeriksa perubahan satu baris pada satu fungsi compiler butuh sekitar 0,2 detik.</span></p>
+    <p class="big"><span lang="en">line</span><span lang="id">baris</span> <output id="line">1</output> <span lang="en">of 8</span><span lang="id">dari 8</span></p>
+    <p class="fine"><span lang="en">Point at a line to pull it out. The timing is from Blood’s README, not measured here.</span><span lang="id">Arahkan kursor ke satu baris untuk menariknya. Angka waktunya dari README Blood, bukan diukur di sini.</span></p>
+    <details data-code="letters"><summary><span lang="en">Running now:</span><span lang="id">Sedang berjalan:</span> <b></b></summary><pre tabindex="0"></pre></details>
+  </article>
+</section>
+
+<section id="wasm">
+  <article class="label right">
+    <h2><span lang="en">All of this weighs <span class="kb"></span> KB.</span><span lang="id">Semua ini beratnya <span class="kb"></span> KB.</span></h2>
+    <p><span lang="en">The liquid, the letters, the camera and the rhythm of the poster behind them are one WebAssembly file. It asks JavaScript for nothing.</span><span lang="id">Cairannya, hurufnya, kameranya, dan irama poster di belakangnya ada dalam satu berkas WebAssembly. Ia tidak meminta apa pun dari JavaScript.</span></p>
+    <table>
+      <tr><th>body.wasm</th><td><span id="w-size"></span> <span lang="en">bytes</span><span lang="id">byte</span></td></tr>
+      <tr><th><span lang="en">imports</span><span lang="id">impor</span></th><td id="w-imports"></td></tr>
+      <tr><th><span lang="en">heap allocations since start</span><span lang="id">alokasi heap sejak mulai</span></th><td id="w-heap"></td></tr>
+      <tr><th><span lang="en">Blood per frame, on your device</span><span lang="id">Blood per frame, di perangkatmu</span></th><td><span id="w-ms"></span> ms</td></tr>
+      <tr><th><span lang="en">frames per second</span><span lang="id">frame per detik</span></th><td id="w-fps"></td></tr>
+    </table>
+    <div class="acts"><button type="button" data-act="0"><span lang="en">Knot or number</span><span lang="id">Simpul atau angka</span></button></div>
+    <details data-code="poster"><summary><span lang="en">Running now:</span><span lang="id">Sedang berjalan:</span> <b></b></summary><pre tabindex="0"></pre></details>
+  </article>
+</section>
+
+<section id="type">
+  <article class="label wide end">
+    <div>
+      <h2><span lang="en">Your turn. Type.</span><span lang="id">Giliranmu. Ketik.</span></h2>
+      <label class="field"><span class="sr"><span lang="en">Text for the liquid to spell</span><span lang="id">Teks untuk dieja cairan</span></span><input id="word" maxlength="14" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="HELLO"></label>
+      <p><span lang="en">Same <span class="drops"></span> drops as the first screen. None were added, none were lost.</span><span lang="id">Tetap <span class="drops"></span> tetes yang sama dari layar pertama. Tidak ada yang ditambah, tidak ada yang hilang.</span></p>
+    </div>
+    <div>
+      <pre class="install">curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+sh install.sh
+blood new hello</pre>
+      <p><span lang="en">Blood is early pre-alpha and will change a lot. Its authors say the ownership checker has known gaps and the cryptography is unaudited, so keep it out of production.</span><span lang="id">Blood masih pra-alfa dan akan banyak berubah. Pembuatnya mengatakan pemeriksa ownership-nya masih punya celah dan kriptografinya belum diaudit, jadi jangan dipakai di produksi.</span></p>
+      <p class="fine"><span lang="en">In Blood: the liquid, shapes, letters, camera, colours, poster rhythm and counters. In JavaScript and shaders: input, text and light.</span><span lang="id">Ditulis di Blood: cairan, bentuk, huruf, kamera, warna, irama poster, dan penghitungnya. Di JavaScript dan shader: input, teks, dan cahaya.</span></p>
+      <p class="links"><a href="https://github.com/anomalyco/blood">Blood</a> <a href="https://github.com/ikhwanhsn/blood"><span lang="en">Source of this page</span><span lang="id">Kode halaman ini</span></a></p>
+    </div>
+  </article>
+</section>
+
+</main>
+<noscript><p class="label">This page is a simulation and needs JavaScript and WebAssembly to run.</p></noscript>
+<p class="label oops" role="alert"><span lang="en">This browser could not start the WebAssembly module. A current Chrome, Firefox or Safari will.</span><span lang="id">Browser ini tidak bisa menjalankan modul WebAssembly. Chrome, Firefox, atau Safari terbaru bisa.</span></p>
+</body>
+</html>

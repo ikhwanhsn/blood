@@ -1,0 +1,106 @@
+/// The whole border between the browser and Blood: a handful of calls and one block of memory.
+namespace body
+
+@export("body_size")
+pub fn body_size() -> u32 { std.mem.size_of<World>().to_u32() }
+
+/// Byte offsets of the parts JavaScript reads: frame, drops, pixels.
+@export("body_where")
+pub fn body_where(part: u32) -> u32 {
+    let frame = std.mem.size_of<Frame>()
+    let before = frame + std.mem.size_of<Liquid>() + std.mem.size_of<Steer>() + std.mem.size_of<Stage>()
+    let end = before + std.mem.size_of<Scratch>()
+    (match part {
+        0 => 0u64
+        1 => frame
+        _ => end - SOFT * 4
+    }).to_u32()
+}
+
+@export("body_open")
+pub fn body_open(mut w: World, drops: u32, aspect: f32, calm: u32, bytes: u32) {
+    w.steer.n = std.num.clamp(drops, 1000, DROPS.to_u32())
+    w.steer.reach = 7.0
+    w.stage.calm = calm
+    w.stage.bytes = bytes
+    w.stage.seed = 4
+    w.stage.chapter = HERO
+    w.steer.hand = [-99.0, -99.0, 0.0, 0.0]
+    resize(mut w, aspect)
+    let n = w.steer.n
+    orb(mut w.scratch, 0, n.to_u64(), 0.0, 0.0, 0.0, 0, 1.0)
+    for i in 0..n.to_u64() {
+        for k in 0..3u64 { w.liquid.pos[i * 4 + k] = w.scratch.spots[i * 4 + k] + w.steer.centre[k] }
+        w.liquid.pos[i * 4 + 3] = 6.0
+        w.liquid.vel[i * 4 + 3] = 1.0
+    }
+    enter(mut w, HERO)
+    pose(mut w, 12.0)
+}
+
+@export("body_resize")
+pub fn body_resize(mut w: World, aspect: f32) {
+    resize(mut w, aspect)
+    pose(mut w, 2.0)
+}
+
+/// The pointer, in cells, with its speed; `grab` is above zero to push and below to pull.
+@export("body_hand")
+pub fn body_hand(mut w: World, x: f32, y: f32, vx: f32, vy: f32, grab: f32) {
+    w.steer.hand = [x, y, std.f32.clamp(vx, -4.0, 4.0), std.f32.clamp(vy, -4.0, 4.0)]
+    w.steer.grab = grab
+    w.steer.reach = if grab < 0.0 { 16.0 } else { 7.0 }
+    let lens = w.frame.lens
+    if lens[0] > 0.0 && x > -50.0 {
+        w.stage.yaw.to = (x - lens[2]) / lens[0]
+        w.stage.pitch.to = (lens[3] - y) / lens[1]
+    }
+}
+
+@export("body_tick")
+pub fn body_tick(mut w: World, dt: f32, scroll: f32, steps: u32) { tick(mut w, dt, scroll, steps) }
+
+@export("body_act")
+pub fn body_act(mut w: World, value: u32) { act(mut w, value) }
+
+@export("body_type")
+pub fn body_type(mut w: World, text: [u32]) {
+    let n: u64 = 0
+    for c in text {
+        let up = if c >= 97 && c <= 122 { c - 32 } else { c }
+        if n < 14 && (up == 32 || glyph(up).len() > 0) {
+            w.stage.text[n] = up
+            n += 1
+        }
+    }
+    w.stage.text_len = n.to_u32()
+    if w.stage.chapter == TYPE { pose(mut w, 5.0) }
+}
+
+@export("body_draw")
+pub fn body_draw(mut w: World, wide: u32, high: u32) { draw(mut w, wide, high) }
+
+@export("body_lane")
+pub fn body_lane(w: World, lane: u32, what: u32) -> f32 {
+    w.stage.lanes[(std.num.min(lane, 2) * 4 + std.num.min(what, 3)).to_u64()]
+}
+
+/// Heap allocations since the module started, as Blood's runtime counts them.
+@export("body_allocs")
+pub fn body_allocs() -> u32 { std.perf.heap_allocs().to_u32() }
+
+/// Keeps every export alive; the browser never calls it.
+@export("body_root")
+pub fn root(mut w: World, flag: u32) -> u32 {
+    if flag == 0x0b100d {
+        body_open(mut w, 1000, 1.0, 0, 0)
+        body_resize(mut w, 1.0)
+        body_hand(mut w, 0.0, 0.0, 0.0, 0.0, 0.0)
+        body_tick(mut w, 0.016, 0.0, 1)
+        body_act(mut w, 0)
+        body_type(mut w, [66u32])
+        body_draw(mut w, 16, 16)
+        return body_size() + body_where(1) + body_allocs() + body_lane(w, 0, 0).to_u32()
+    }
+    flag
+}

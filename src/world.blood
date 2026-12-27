@@ -1,0 +1,153 @@
+/// Every byte the page's liquid lives in. The browser allocates one `World`, hands Blood a
+/// `mut` borrow of it each frame, and nothing is allocated after that.
+namespace body
+
+pub const DROPS: u64 = 32768
+pub const NODES: u64 = 208320
+pub const ROWS: u64 = 24
+pub const GROUPS: u64 = 16
+pub const SOFT: u64 = 129600
+pub const LATTICE: u64 = 36000
+
+/// What the page reads back: the camera, the paint and the poster behind the liquid.
+@repr(C)
+pub struct Frame {
+    view: [f32; 16]
+    proj: [f32; 16]
+    /// top, bottom, chapter, sideways slide; heights run 0 at the top to 1 at the bottom.
+    rows: [f32; 96]
+    row_count: f32
+    /// red, green, blue, chrome
+    paint: [f32; 4]
+    /// poster colours: eight chapters of ground then ink
+    tints: [f32; 64]
+    /// visible half width, visible half height, centre x, centre y, in cells
+    lens: [f32; 4]
+    /// six numbers a chapter may show; each is counted, never made up
+    tally: [f32; 8]
+}
+
+/// The liquid: position, velocity and the three columns of its affine motion.
+@repr(C)
+pub struct Liquid {
+    pos: [f32; 131072]
+    vel: [f32; 131072]
+    c0: [f32; 131072]
+    c1: [f32; 131072]
+    c2: [f32; 131072]
+    /// where each drop is wanted, and in `w` the time it may leave
+    aim: [f32; 131072]
+    /// which part of the shape a drop belongs to
+    group: [u32; 32768]
+}
+
+/// The numbers that steer a step.
+@derive(Copy)
+@repr(C)
+pub struct Steer {
+    n: u32
+    gx: u32
+    gy: u32
+    gz: u32
+    clock: f32
+    /// how hard drops go to their aim, and how fast they may travel
+    gain: f32
+    speed: f32
+    swirl: f32
+    pull: f32
+    stiff: f32
+    lo: [f32; 4]
+    hi: [f32; 4]
+    /// pointer x, y, sideways and upward speed
+    hand: [f32; 4]
+    reach: f32
+    grab: f32
+    /// turn of the whole shape about its centre
+    turn: [f32; 4]
+    centre: [f32; 4]
+}
+
+/// A `motion.Value` laid out so it can live in shared memory.
+@derive(Copy)
+@repr(C)
+pub struct Sprung { x: f32, v: f32, to: f32 }
+
+/// Move toward `to` along a spring from the `motion` package.
+pub fn glide(mut s: Sprung, spring: motion.Spring, dt: f32) {
+    let m = motion.Value { x: s.x, v: s.v, to: s.to }
+    let _ = motion.advance(mut m, spring, dt, 0.0005)
+    s = Sprung { x: m.x, v: m.v, to: m.to }
+}
+
+@repr(C)
+pub struct Stage {
+    chapter: u32
+    entered: f32
+    scroll: Sprung
+    yaw: Sprung
+    pitch: Sprung
+    zoom: Sprung
+    aspect: f32
+    calm: u32
+    /// chapter-local clock and counters
+    beat: f32
+    step: u32
+    choice: u32
+    seed: u32
+    text: [u32; 16]
+    text_len: u32
+    bytes: u32
+    lanes: [f32; 16]
+    grouped: [f32; 64]
+}
+
+@repr(C)
+pub struct Scratch {
+    field: [f32; 36000]
+    owner: [u32; 36000]
+    spots: [f32; 131072]
+    tags: [u32; 32768]
+    order: [u32; 32768]
+    other: [u32; 32768]
+    count: [u32; 4097]
+    strokes: [f32; 1280]
+    stroke_count: u32
+    depth: [f32; 129600]
+    blur: [f32; 129600]
+    pixels: [u32; 129600]
+}
+
+@repr(C)
+pub struct World {
+    frame: Frame
+    liquid: Liquid
+    steer: Steer
+    stage: Stage
+    scratch: Scratch
+    grid: [f32; 833280]
+}
+
+@inline(always)
+pub fn load(xs: [f32], at: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(xs, at) }
+
+@inline(always)
+pub fn store(mut xs: [f32], at: u64, v: simd<f32, 4>) { std.simd.f32x4.store_slice(v, mut xs, at) }
+
+@inline(always)
+pub fn all(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+
+@inline(always)
+pub fn vec(x: f32, y: f32, z: f32, w: f32) -> simd<f32, 4> { std.simd.f32x4.from_array([x, y, z, w]) }
+
+@inline(always)
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// A repeatable scatter in 0..1 for drop `i`.
+@overflow(wrap)
+@inline
+pub fn scatter(i: u32, salt: u32) -> f32 {
+    let h = (i ^ (salt * 0x9e37_79b1u32)) * 0x85eb_ca77u32
+    h = (h ^ (h >> 15u32)) * 0xc2b2_ae3du32
+    h = h ^ (h >> 13u32)
+    (h >> 8u32).to_f32() / 16777216.0
+}

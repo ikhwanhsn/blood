@@ -1,0 +1,200 @@
+/// A moving-least-squares material point method: drops hand their momentum to a grid, the grid
+/// settles pressure and walls, and drops read it back. One thread, SIMD, bounds checks on.
+namespace body
+
+@derive(Copy)
+priv struct Weights { cell: u64, x: [f32; 3], y: [f32; 3], z: [f32; 3], f: [f32; 3] }
+
+@inline(always)
+priv fn bump(f: f32) -> [f32; 3] {
+    [0.5 * (0.5 - f) * (0.5 - f), 0.75 - f * f, 0.5 * (0.5 + f) * (0.5 + f)]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn weigh(s: Steer, x: f32, y: f32, z: f32) -> Weights {
+    let ix = x.to_u32()
+    let iy = y.to_u32()
+    let iz = z.to_u32()
+    let fx = x - ix.to_f32() - 0.5
+    let fy = y - iy.to_f32() - 0.5
+    let fz = z - iz.to_f32() - 0.5
+    let cell = (((ix - 1) * s.gy + iy - 1) * s.gz + iz - 1) * 4
+    Weights { cell: cell.to_u64(), x: bump(fx), y: bump(fy), z: bump(fz), f: [fx, fy, fz] }
+}
+
+/// Drops to grid.
+@overflow(wrap)
+priv fn pour(s: Steer, q: Liquid, mut grid: [f32]) {
+    let sy: u64 = s.gz.to_u64() * 4
+    let sx: u64 = s.gy.to_u64() * sy
+    for p in 0..s.n.to_u64() {
+        let a = p * 4
+        let w = weigh(s, q.pos[a], q.pos[a + 1], q.pos[a + 2])
+        let rho = q.pos[a + 3]
+        let r = std.f32.min(rho / 6.0, 3.0)
+        let push = std.f32.max(s.stiff * (r * r * r - 1.0), -0.02)
+        let k = 0.8 / std.f32.max(rho, 1.0)
+        let thin = all(1.0 - 0.08 * k)
+        let b0 = load(q.c0, a) * thin + vec(k * push, 0.0, 0.0, 0.0)
+        let b1 = load(q.c1, a) * thin + vec(0.0, k * push, 0.0, 0.0)
+        let b2 = load(q.c2, a) * thin + vec(0.0, 0.0, k * push, 0.0)
+        let v = load(q.vel, a)
+        for i in 0..3u64 {
+            let vi = v + b0 * all(i.to_f32() - 1.0 - w.f[0])
+            for j in 0..3u64 {
+                let vj = vi + b1 * all(j.to_f32() - 1.0 - w.f[1])
+                let wij = w.x[i] * w.y[j]
+                let g = w.cell + i * sx + j * sy
+                store(mut grid, g, load(grid, g) + (vj - b2 * all(1.0 + w.f[2])) * all(wij * w.z[0]))
+                store(mut grid, g + 4, load(grid, g + 4) + (vj - b2 * all(w.f[2])) * all(wij * w.z[1]))
+                store(mut grid, g + 8, load(grid, g + 8) + (vj + b2 * all(1.0 - w.f[2])) * all(wij * w.z[2]))
+            }
+        }
+    }
+}
+
+/// Momentum becomes velocity, and the walls refuse to let any of it through.
+@overflow(wrap)
+priv fn settle(s: Steer, mut grid: [f32]) {
+    let a: u64 = 0
+    for x in 0..s.gx {
+        let fx = x.to_f32()
+        for y in 0..s.gy {
+            let fy = y.to_f32()
+            for z in 0..s.gz {
+                let m = grid[a + 3]
+                if m > 0.00001 {
+                    let v = load(grid, a) * all(1.0 / m)
+                    store(mut grid, a, v)
+                    grid[a + 3] = m
+                    if fx < s.lo[0] { grid[a] = std.f32.max(grid[a], 0.0) }
+                    if fx > s.hi[0] - 1.0 { grid[a] = std.f32.min(grid[a], 0.0) }
+                    if fy < s.lo[1] { grid[a + 1] = std.f32.max(grid[a + 1], 0.0) }
+                    if fy > s.hi[1] - 1.0 { grid[a + 1] = std.f32.min(grid[a + 1], 0.0) }
+                    let fz = z.to_f32()
+                    if fz < s.lo[2] { grid[a + 2] = std.f32.max(grid[a + 2], 0.0) }
+                    if fz > s.hi[2] - 1.0 { grid[a + 2] = std.f32.min(grid[a + 2], 0.0) }
+                }
+                a += 4
+            }
+        }
+    }
+}
+
+/// A cheap sine of all four lanes for eddies. Lanes must stay within 400 of zero.
+@inline(always)
+pub fn wave(x: simd<f32, 4>) -> simd<f32, 4> {
+    let t = x * all(0.15915494) + all(64.0)
+    let whole = std.simd.f32x4.from_array([
+        std.simd.f32x4.lane(t, 0).to_u32().to_f32(), std.simd.f32x4.lane(t, 1).to_u32().to_f32(),
+        std.simd.f32x4.lane(t, 2).to_u32().to_f32(), 64.0,
+    ])
+    let u = t - whole - all(0.5)
+    let up = std.simd.f32x4.max(u, all(0.0) - u)
+    u * (all(16.0) * up - all(8.0))
+}
+
+/// Grid to drops, then every drop heads for its aim, dodges the hand and takes its gravity.
+@overflow(wrap)
+priv fn drink(s: Steer, st: [f32], mut q: Liquid, grid: [f32]) needs { Gravity } {
+    let sy: u64 = s.gz.to_u64() * 4
+    let sx: u64 = s.gy.to_u64() * sy
+    let lo = vec(s.lo[0], s.lo[1], s.lo[2], 0.0)
+    let hi = vec(s.hi[0], s.hi[1], s.hi[2], 1000.0)
+    let xyz = vec(1.0, 1.0, 1.0, 0.0)
+    let unit = vec(0.0, 0.0, 0.0, 1.0)
+    let home = vec(s.centre[0], s.centre[1], s.centre[2], 0.0)
+    let dt: f32 = 0.2
+    let phase = std.f32.rem_euclid(s.clock, motion.TAU)
+    for p in 0..s.n.to_u64() {
+        let a = p * 4
+        let at = load(q.pos, a)
+        let w = weigh(s, q.pos[a], q.pos[a + 1], q.pos[a + 2])
+        let v = all(0.0)
+        let c0 = all(0.0)
+        let c1 = all(0.0)
+        let c2 = all(0.0)
+        for i in 0..3u64 {
+            let vi = all(0.0)
+            for j in 0..3u64 {
+                let wij = w.x[i] * w.y[j]
+                let g = w.cell + i * sx + j * sy
+                let n0 = load(grid, g) * all(wij * w.z[0])
+                let n1 = load(grid, g + 4) * all(wij * w.z[1])
+                let n2 = load(grid, g + 8) * all(wij * w.z[2])
+                let row = n0 + n1 + n2
+                vi = vi + row
+                c1 = c1 + row * all(j.to_f32() - 1.0 - w.f[1])
+                c2 = c2 + n2 - n0 - row * all(w.f[2])
+            }
+            v = v + vi
+            c0 = c0 + vi * all(i.to_f32() - 1.0 - w.f[0])
+        }
+        let rho = std.simd.f32x4.lane(v, 3)
+        let here = at * xyz
+        v = v * xyz + Gravity.at(here, home) * all(s.pull * dt)
+
+        let g = q.group[p].to_u64() * 4
+        let gain = s.gain * st[g + 3]
+        let dx = q.pos[a] - s.hand[0]
+        let dy = q.pos[a + 1] - s.hand[1]
+        let near = std.f32.max(1.0 - (dx * dx + dy * dy) / (s.reach * s.reach), 0.0)
+        if gain > 0.0 && s.clock > q.aim[a + 3] {
+            let ax = q.aim[a]
+            let ay = q.aim[a + 1]
+            let az = q.aim[a + 2]
+            let goal = vec(
+                s.centre[0] + ax * s.turn[0] + az * s.turn[1] + st[g],
+                s.centre[1] + ay * s.turn[2] - (az * s.turn[0] - ax * s.turn[1]) * s.turn[3] + st[g + 1],
+                s.centre[2] + (az * s.turn[0] - ax * s.turn[1]) * s.turn[2] + ay * s.turn[3] + st[g + 2],
+                0.0,
+            )
+            let way = goal - here
+            let far = std.f32.sqrt(std.simd.f32x4.reduce_add(way * way))
+            let pace = std.f32.min(far * 0.3, s.speed) / std.f32.max(far, 0.001)
+            let eddy = wave(vec(here_y(here) * 0.21 + phase, std.simd.f32x4.lane(here, 2) * 0.27 - phase, std.simd.f32x4.lane(here, 0) * 0.17 + phase, 0.0))
+            let want = way * all(pace) + eddy * xyz * all(s.swirl * (std.f32.min(far * 0.05, 1.0) + 0.035))
+            v = v + (want - v) * all(gain * (1.0 - near))
+        }
+        if near > 0.0 {
+            let shove = vec(s.hand[2], s.hand[3], 0.0, 0.0) * all(0.55 * near)
+            let away = vec(dx, dy, (q.pos[a + 2] - s.centre[2]) * 0.6, 0.0) * all(s.grab * near)
+            v = v + shove + away
+        }
+        let fast = std.f32.sqrt(std.simd.f32x4.reduce_add(v * v))
+        if fast > 3.2 { v = v * all(3.2 / fast) }
+
+        let np = std.simd.f32x4.min(std.simd.f32x4.max(at + v * all(dt), lo), hi)
+        store(mut q.pos, a, np)
+        q.pos[a + 3] = rho
+        store(mut q.vel, a, v + unit)
+        store(mut q.c0, a, c0 * xyz * all(4.0))
+        store(mut q.c1, a, c1 * xyz * all(4.0))
+        store(mut q.c2, a, c2 * xyz * all(4.0))
+    }
+}
+
+@inline(always)
+priv fn here_y(v: simd<f32, 4>) -> f32 { std.simd.f32x4.lane(v, 1) }
+
+/// One step for the whole body. The borrow checker holds the ledger: drops are lent to the
+/// grid and lent back, and there is no path here that could make or lose one.
+pub fn flow(mut w: World) needs { Gravity } {
+    let used = w.steer.gx.to_u64() * w.steer.gy.to_u64() * w.steer.gz.to_u64()
+    for i in 0..used { store(mut w.grid, i * 4, all(0.0)) }
+    pour(w.steer, w.liquid, mut w.grid)
+    settle(w.steer, mut w.grid)
+    drink(w.steer, w.stage.grouped, mut w.liquid, w.grid)
+}
+
+// [provide]
+pub fn run(mut w: World, planet: u32) {
+    match planet {
+        1 => provide { Gravity.Moon } { flow(mut w) }
+        2 => provide { Gravity.Orbit } { flow(mut w) }
+        3 => provide { Gravity.Sideways } { flow(mut w) }
+        _ => provide { Gravity.Earth } { flow(mut w) }
+    }
+}
+// [/provide]

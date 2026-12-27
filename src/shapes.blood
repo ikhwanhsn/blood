@@ -1,0 +1,316 @@
+/// Shapes the liquid can hold. Each one fills `scratch.spots` with exactly one spot per drop,
+/// so a shape can never ask for more liquid than there is: letters get as fat as the supply allows.
+namespace body
+
+/// The spacing drops settle at: six to a cell.
+priv const GAP: f32 = 0.55
+
+/// Pen strokes on an 8 by 12 grid, two hex digits a point, a space lifts the pen.
+pub fn glyph(c: u32) -> str {
+    match c {
+        65 => "00083c5c8880 0484"
+        66 => "000c5c7b785606 568582715000"
+        67 => "8a7b5c3c1b09031130507182"
+        68 => "000c4c6b8983614000"
+        69 => "8c0c0080 0666"
+        70 => "8c0c00 0666"
+        71 => "8a7b5c3c1b090311305071838656"
+        72 => "000c 808c 0686"
+        73 => "404c"
+        74 => "8c82602002"
+        75 => "000c 8c05 3880"
+        76 => "0c0080"
+        77 => "000c458c80"
+        78 => "000c808c"
+        79 | 48 => "3c5c7b89837150301103091b3c"
+        80 => "000c5c8a885606"
+        81 => "3c5c7b89837150301103091b3c 5480"
+        82 => "000c5c8a885606 4680"
+        83 => "8a7b5c3c1b0a0817667584827150301102"
+        84 => "0c8c 4c40"
+        85 => "0c022060828c"
+        86 => "0c408c"
+        87 => "0c2048608c"
+        88 => "0c80 008c"
+        89 => "0c468c 4640"
+        90 => "0c8c0080"
+        49 => "194c40"
+        50 => "0a2c6c8a880080"
+        51 => "0a2c6c8a885636 568482602002"
+        52 => "606c0383"
+        53 => "8c0c07578682602002"
+        54 => "8a6c2c0a02206082855705"
+        55 => "0c8c30"
+        56 => "2c6c8a886626080a2c 26040220608284 66"
+        57 => "022060828a6c2c0a073587"
+        33 => "4c45 4040"
+        63 => "0a2c6c8a884644 4040"
+        45 => "1676"
+        43 => "1676 4349"
+        46 => "4040"
+        64 => "4c1704206084774c"
+        60 => "40090b1c3c4a5c7c8b8940"
+        _ => ""
+    }
+}
+
+priv fn digit(c: u8) -> f32 { (if c > 57 { c - 87 } else { c - 48 }).to_f32() }
+
+priv fn stroke(mut k: Scratch, x0: f32, y0: f32, x1: f32, y1: f32, tag: u32) {
+    let i = k.stroke_count.to_u64()
+    if i >= 256 { return }
+    k.strokes[i * 5] = x0
+    k.strokes[i * 5 + 1] = y0
+    k.strokes[i * 5 + 2] = x1
+    k.strokes[i * 5 + 3] = y1
+    k.strokes[i * 5 + 4] = tag.to_f32()
+    k.stroke_count += 1
+}
+
+/// Set `text` in lines of `cols`, stretched to fill `wide` by `high` cells about the origin.
+pub fn write(mut k: Scratch, text: [u32], len: u64, cols: u64, wide: f32, high: f32) {
+    k.stroke_count = 0
+    if len == 0 { return }
+    let lines = (len + cols - 1) / cols
+    let across = std.num.min(cols, len).to_f32() * 12.6 - 4.6
+    let down = lines.to_f32() * 15.4 - 3.4
+    let sx = wide / across
+    let sy = high / down
+    if sx > sy * 1.35 { sx = sy * 1.35 }
+    if sy > sx * 1.7 { sy = sx * 1.7 }
+    for i in 0..len {
+        let row = i / cols
+        let col = i - row * cols
+        let ox = (col.to_f32() * 12.6 - across * 0.5) * sx
+        let oy = (down * 0.5 - 12.0 - row.to_f32() * 15.4) * sy
+        let pen: str = glyph(text[i])
+        let b: [u8] = pen
+        let at: u64 = 0
+        let down_pen = false
+        let px: f32 = 0.0
+        let py: f32 = 0.0
+        while at + 1 < b.len() {
+            if b[at] == ' ' {
+                down_pen = false
+                at += 1
+            } else {
+                let x = ox + digit(b[at]) * sx
+                let y = oy + digit(b[at + 1]) * sy
+                if down_pen { stroke(mut k, px, py, x, y, 0) }
+                px = x
+                py = y
+                down_pen = true
+                at += 2
+            }
+        }
+    }
+}
+
+/// Eight lines of listing, indented like a real function; each is its own group.
+pub fn listing(mut k: Scratch, wide: f32, high: f32) {
+    k.stroke_count = 0
+    let from: [f32; 8] = [0.0, 0.12, 0.12, 0.24, 0.24, 0.12, 0.12, 0.0]
+    let to: [f32; 8] = [0.84, 0.6, 0.95, 0.72, 1.0, 0.36, 0.8, 0.1]
+    for i in 0..8u64 {
+        let y = high * (0.5 - i.to_f32() / 7.0)
+        stroke(mut k, (from[i] - 0.5) * wide, y, (to[i] - 0.5) * wide, y, i.to_u32())
+    }
+}
+
+priv fn layers(d: f32, r: f32, deep: f32) -> u32 {
+    if d >= r { return 0 }
+    let half = std.f32.min(std.f32.sqrt(r * r - d * d) * deep, 11.0)
+    1 + 2 * (half / GAP).to_u32()
+}
+
+priv fn volume(field: [f32], used: u64, r: f32, deep: f32) -> u32 {
+    let sum: u32 = 0
+    for i in 0..used { sum += layers(field[i], r, deep) }
+    sum
+}
+
+/// Turn strokes into `n` spots. The stroke width is searched for, not chosen: it is whatever
+/// makes the letters hold every drop.
+// [letters]
+pub fn cast(mut k: Scratch, n: u32, wide: f32, high: f32, most: f32) {
+    let nx = std.num.min((wide / GAP).to_u32() + 2, 240)
+    let ny = std.num.min((high / GAP).to_u32() + 2, 150)
+    let used = nx.to_u64() * ny.to_u64()
+    measure(mut k, nx, ny)
+    let thin: f32 = 0.2
+    let fat = most
+    for _ in 0..14u64 {
+        let r = (thin + fat) * 0.5
+        if volume(k.field, used, r, 1.0) >= n { fat = r } else { thin = r }
+    }
+    let deep: f32 = 1.0
+    while volume(k.field, used, fat, deep) < n && deep < 12.0 { deep += 0.25 }
+    emit(mut k, n, nx, ny, fat, deep)
+}
+// [/letters]
+
+/// Distance from every lattice point to its nearest stroke.
+priv fn measure(mut k: Scratch, nx: u32, ny: u32) {
+    let used = nx.to_u64() * ny.to_u64()
+    for i in 0..used {
+        k.field[i] = 99.0
+        k.owner[i] = 0
+    }
+    let hx = (nx - 1).to_f32() * 0.5
+    let hy = (ny - 1).to_f32() * 0.5
+    for s in 0..k.stroke_count.to_u64() {
+        let x0 = k.strokes[s * 5] / GAP + hx
+        let y0 = k.strokes[s * 5 + 1] / GAP + hy
+        let x1 = k.strokes[s * 5 + 2] / GAP + hx
+        let y1 = k.strokes[s * 5 + 3] / GAP + hy
+        let tag = k.strokes[s * 5 + 4].to_u32()
+        let reach: f32 = 16.0
+        let ax = std.f32.max(std.f32.min(x0, x1) - reach, 0.0).to_u32()
+        let bx = std.num.min((std.f32.max(x0, x1) + reach).to_u32() + 1, nx)
+        let ay = std.f32.max(std.f32.min(y0, y1) - reach, 0.0).to_u32()
+        let by = std.num.min((std.f32.max(y0, y1) + reach).to_u32() + 1, ny)
+        let dx = x1 - x0
+        let dy = y1 - y0
+        let len = std.f32.max(dx * dx + dy * dy, 0.0001)
+        for y in ay..by {
+            for x in ax..bx {
+                let px = x.to_f32() - x0
+                let py = y.to_f32() - y0
+                let t = std.f32.clamp((px * dx + py * dy) / len, 0.0, 1.0)
+                let ex = px - dx * t
+                let ey = py - dy * t
+                let d = std.f32.sqrt(ex * ex + ey * ey) * GAP
+                let i = y.to_u64() * nx.to_u64() + x.to_u64()
+                if d < k.field[i] {
+                    k.field[i] = d
+                    k.owner[i] = tag
+                }
+            }
+        }
+    }
+}
+
+priv fn emit(mut k: Scratch, n: u32, nx: u32, ny: u32, r: f32, deep: f32) {
+    let used = nx.to_u64() * ny.to_u64()
+    let total = std.num.max(volume(k.field, used, r, deep), 1).to_u64()
+    let hx = (nx - 1).to_f32() * 0.5
+    let hy = (ny - 1).to_f32() * 0.5
+    let seen: u64 = 0
+    let made: u64 = 0
+    let want = n.to_u64()
+    while made < want {
+        for i in 0..used {
+            let m = layers(k.field[i], r, deep)
+            for z in 0..m {
+                seen += 1
+                if made < want && (total <= want || seen * want / total > made) {
+                    let x = (i % nx.to_u64()).to_f32()
+                    let y = (i / nx.to_u64()).to_f32()
+                    k.spots[made * 4] = (x - hx) * GAP
+                    k.spots[made * 4 + 1] = (y - hy) * GAP
+                    k.spots[made * 4 + 2] = (z.to_f32() - (m - 1).to_f32() * 0.5) * GAP
+                    k.spots[made * 4 + 3] = 0.0
+                    k.tags[made] = k.owner[i]
+                    made += 1
+                }
+            }
+        }
+        if seen == 0 { orb(mut k, 0, want, 0.0, 0.0, 0.0, 0, 1.0); return }
+        if total > want && made < want { seen = made * total / want }
+    }
+}
+
+/// Spots `from..to` as one ball, or an egg `tall` times higher than it is wide.
+pub fn orb(mut k: Scratch, from: u64, to: u64, x: f32, y: f32, z: f32, tag: u32, tall: f32) {
+    let count = (to - from).to_f32()
+    let r = std.f32.cbrt(count / 6.0 * 0.2387324 / tall)
+    for i in from..to {
+        let u = ((i - from).to_f32() + 0.5) / count
+        let d = r * std.f32.cbrt(scatter(i.to_u32(), 7))
+        let cz = 1.0 - 2.0 * u
+        let cr = std.f32.sqrt(1.0 - cz * cz)
+        let a = (i - from).to_f32() * 2.3999632
+        k.spots[i * 4] = x + d * cr * std.f32.cos(a)
+        k.spots[i * 4 + 1] = y + d * cz * tall
+        k.spots[i * 4 + 2] = z + d * cr * std.f32.sin(a)
+        k.spots[i * 4 + 3] = 0.0
+        k.tags[i] = tag
+    }
+}
+
+/// `count` equal balls on a staggered lattice.
+pub fn droplets(mut k: Scratch, n: u32, count: u32, wide: f32, high: f32) {
+    let c = std.num.max(count, 1)
+    let cols = std.f32.ceil(std.f32.sqrt(c.to_f32() * wide / high)).to_u32()
+    cols = std.num.clamp(cols, 1, c)
+    let rows = (c + cols - 1) / cols
+    for i in 0..c {
+        let row = i / cols
+        let col = i % cols
+        let inline = if row + 1 == rows { c - row * cols } else { cols }
+        let x = (col.to_f32() + 0.5 - inline.to_f32() * 0.5) * wide / cols.to_f32()
+        let y = ((rows - 1).to_f32() * 0.5 - row.to_f32()) * high / rows.to_f32()
+        let z: f32 = if c < 9 { 0.0 } else if (row + col) % 2 == 0 { 3.2 } else { -3.2 }
+        let from = i.to_u64() * n.to_u64() / c.to_u64()
+        let to = (i.to_u64() + 1) * n.to_u64() / c.to_u64()
+        orb(mut k, from, to, x, y, z, 0, 1.0)
+    }
+}
+
+/// A trefoil, tied from the whole supply.
+pub fn knot(mut k: Scratch, n: u32, size: f32) {
+    let long: f32 = size * 13.2
+    let r = std.f32.sqrt(n.to_f32() / 6.0 / long / 3.1415927)
+    for i in 0..n.to_u64() {
+        let t = scatter(i.to_u32(), 3) * 6.2831855
+        let cx = std.f32.sin(t) + 2.0 * std.f32.sin(2.0 * t)
+        let cy = std.f32.cos(t) - 2.0 * std.f32.cos(2.0 * t)
+        let cz = -std.f32.sin(3.0 * t)
+        let a = i.to_f32() * 2.3999632
+        let d = r * std.f32.sqrt(scatter(i.to_u32(), 5))
+        let out = std.f32.sqrt(cx * cx + cy * cy)
+        k.spots[i * 4] = size * 0.36 * cx + cx / out * d * std.f32.cos(a)
+        k.spots[i * 4 + 1] = size * 0.36 * cy + cy / out * d * std.f32.cos(a)
+        k.spots[i * 4 + 2] = size * 0.3 * cz + d * std.f32.sin(a)
+        k.spots[i * 4 + 3] = 0.0
+        k.tags[i] = 0
+    }
+}
+
+@inline
+priv fn bucket(x: f32, y: f32) -> u32 {
+    let cx = std.f32.clamp((x + 64.0) * 0.25, 0.0, 31.0).to_u32()
+    let cy = std.f32.clamp(y + 64.0, 0.0, 127.0).to_u32()
+    cx * 128 + cy
+}
+
+/// Order `n` points into columns, then by height, without allocating: a counting sort.
+priv fn rank(xs: [f32], n: u64, ox: f32, oy: f32, mut count: [u32], mut out: [u32]) {
+    for i in 0..count.len() { count[i] = 0 }
+    for i in 0..n { count[bucket(xs[i * 4] - ox, xs[i * 4 + 1] - oy).to_u64() + 1] += 1 }
+    for i in 1..count.len() { count[i] += count[i - 1] }
+    for i in 0..n {
+        let b = bucket(xs[i * 4] - ox, xs[i * 4 + 1] - oy).to_u64()
+        out[count[b].to_u64()] = i.to_u32()
+        count[b] += 1
+    }
+}
+
+/// Give each drop one spot and each spot one drop. Matching by rank keeps neighbours together,
+/// so the body pours into its next shape instead of crossing itself. `linger` staggers leaving.
+// [assign]
+pub fn assign(mut w: World, linger: f32) {
+    let n = w.steer.n.to_u64()
+    rank(w.liquid.pos, n, w.steer.centre[0], w.steer.centre[1], mut w.scratch.count, mut w.scratch.order)
+    rank(w.scratch.spots, n, 0.0, 0.0, mut w.scratch.count, mut w.scratch.other)
+    for i in 0..n {
+        let drop = w.scratch.order[i].to_u64()
+        let spot = w.scratch.other[i].to_u64()
+        w.liquid.aim[drop * 4] = w.scratch.spots[spot * 4]
+        w.liquid.aim[drop * 4 + 1] = w.scratch.spots[spot * 4 + 1]
+        w.liquid.aim[drop * 4 + 2] = w.scratch.spots[spot * 4 + 2]
+        w.liquid.aim[drop * 4 + 3] = w.steer.clock + linger * scatter(i.to_u32() / 24, 11)
+        w.liquid.group[drop] = w.scratch.tags[spot]
+    }
+}
+// [/assign]
